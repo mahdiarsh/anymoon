@@ -1,0 +1,143 @@
+name: Build Linux & macOS (AnyMoon)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version string (e.g. 2.0.10)'
+        required: false
+        default: '2.0.10'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux x64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libssl-dev libwayland-dev wayland-protocols libwayland-bin \
+            libpipewire-0.3-dev
+
+      - name: Resolve version
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
+            VER="${{ inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure and build AnyMoon (Linux x64)
+        run: |
+          cmake -S linux -B linux/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DANYMOON_VERSION="${{ steps.meta.outputs.version }}"
+          cmake --build linux/build --config Release --parallel
+
+      - name: Package AnyMoon-linux-x64.tar.gz
+        run: |
+          mkdir -p dist/anymoon-linux-x64
+          cp linux/build/anymoon dist/anymoon-linux-x64/anymoon
+          chmod +x dist/anymoon-linux-x64/anymoon
+          cp -r web dist/anymoon-linux-x64/web
+          cp linux/packaging/anymoon.desktop dist/anymoon-linux-x64/anymoon.desktop 2>/dev/null || true
+          tar -C dist -czf dist/AnyMoon-linux-x64.tar.gz anymoon-linux-x64
+          ls -lh dist/AnyMoon-linux-x64.tar.gz
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64
+          path: dist/AnyMoon-linux-x64.tar.gz
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (arm64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
+            VER="${{ inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Set macOS bundle version
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.meta.outputs.version }}" macos/Packaging/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.meta.outputs.version }}" macos/Packaging/Info.plist
+
+      - name: Cache Mbed TLS (macOS)
+        uses: actions/cache@v6
+        with:
+          path: moonrtc/.deps/mbedtls-min
+          key: mbedtls-macos-${{ runner.arch }}-${{ hashFiles('moonrtc/scripts/build_mbedtls_min.sh', 'moonrtc/third_party/mbedtls_moonrtc_config.h', 'moonrtc/third_party/apple_alt/**') }}
+
+      - name: Install esbuild and xz
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: brew install esbuild xz
+
+      - name: Build Mbed TLS & macOS Release
+        run: |
+          chmod +x moonrtc/scripts/build_mbedtls_min.sh macos/build.sh macos/release.sh
+          ./moonrtc/scripts/build_mbedtls_min.sh
+          ./macos/release.sh
+
+      - name: Collect macOS packages
+        run: |
+          mkdir -p dist
+          for f in macos/dist/*.dmg macos/dist/*.zip; do
+            if [[ -f "$f" ]]; then
+              OUT="dist/AnyMoon-macos-$(basename "$f" | sed -E 's/^AnyMoon-//')"
+              cp "$f" "$OUT"
+            fi
+          done
+          ls -lh dist/
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: dist/AnyMoon-macos-*
+          if-no-files-found: error
+
+  attach-to-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+
+      - name: Attach Linux & macOS builds to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            release-assets/linux-x64/*
+            release-assets/macos-arm64/*
+          draft: false
+          generate_release_notes: false

@@ -1,0 +1,23 @@
+[Unit]
+Description=AnyMoon Rendezvous & Signaling Server (Zero-Relay P2P)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/anymoon-server
+EnvironmentFile=-/opt/anymoon-server/.env
+ExecStart=/usr/bin/node /opt/anymoon-server/src/server.mjs
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+Environment=BIND_HOST=0.0.0.0
+Environment=PORT=2053
+Environment=STUN_SERVERS=stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

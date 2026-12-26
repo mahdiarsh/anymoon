@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AnyMoon
+Comment=Zero-client remote desktop over Tailscale
+Exec=/usr/bin/anymoon panel
+Icon=anymoon
+Terminal=false
+Categories=Network;RemoteAccess;
