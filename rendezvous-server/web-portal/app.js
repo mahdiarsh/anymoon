@@ -703,7 +703,17 @@ function closeViewerWindow() {
   try { window.close(); } catch {}
 }
 
+let authTimer = null;
+
+function clearAuthTimer() {
+  if (authTimer) {
+    clearTimeout(authTimer);
+    authTimer = null;
+  }
+}
+
 function connectToHost(deviceId, pin) {
+  clearAuthTimer();
   cleanupSession(true);
   const formatted = formatDeviceId(deviceId);
   syncTargetTitle(formatted);
@@ -714,13 +724,23 @@ function connectToHost(deviceId, pin) {
   $('disconnectBtn').hidden = false;
   const trimmedPin = String(pin || '').trim();
   if (trimmedPin) {
-    setStatus('connecting', 'Verifying Access PIN…', 'Authenticating with the destination PC.');
+    setStatus('connecting', 'Connecting…', 'Opening encrypted channel to the destination PC…');
   } else {
     setStatus('connecting', 'Waiting for Accept…', 'A popup was sent to the destination PC. You can also enter the Access PIN below.');
   }
 
+  let authDone = false;
+  let hadError = false;
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${wsProto}//${location.host}/ws`);
+  const myWs = ws;
+
+  authTimer = setTimeout(() => {
+    if (ws !== myWs || authDone || hadError) return;
+    hadError = true;
+    setStatus('error', 'Authentication Timed Out', 'The destination PC did not respond to the PIN verification request.');
+    cleanupSession(true);
+  }, 15000);
 
   ws.onopen = () => {
     $('wsDot').classList.add('online');
@@ -728,9 +748,17 @@ function connectToHost(deviceId, pin) {
 
   ws.onclose = () => {
     $('wsDot').classList.remove('online');
+    clearAuthTimer();
+    if (ws === myWs && !authDone && !hadError) {
+      hadError = true;
+      setStatus('error', 'Connection Closed', 'Signaling connection closed before authentication completed.');
+      cleanupSession(true);
+    }
   };
 
   ws.onerror = () => {
+    clearAuthTimer();
+    hadError = true;
     setStatus('error', 'Rendezvous Server Unreachable', 'Could not open encrypted WebSocket connection to the signaling server.');
     cleanupSession(true);
   };
@@ -742,6 +770,9 @@ function connectToHost(deviceId, pin) {
     if (msg.type === 'hello') {
       if (Array.isArray(msg.stunServers) && msg.stunServers.length > 0) {
         iceServers = msg.stunServers;
+      }
+      if (trimmedPin) {
+        setStatus('connecting', 'Requesting access…', 'Waiting for authentication challenge from the destination PC…');
       }
       ws.send(JSON.stringify({
         type: 'connect_request',
@@ -756,14 +787,27 @@ function connectToHost(deviceId, pin) {
       sessionId = msg.sessionId;
       const pinVal = $('pinInput').value.trim();
       if (msg.pinRequired && !pinVal) {
+        clearAuthTimer();
         setStatus('connecting', 'Waiting for Accept…', `A popup was sent to ${msg.hostName || 'the host'}. If nobody is there, enter the Access PIN below.`);
       } else {
         setStatus('connecting', `Authenticating with ${msg.hostName || 'Host'}…`, 'Verifying Access PIN…');
       }
-      const hmac = (msg.pinRequired && pinVal) ? await hmacSha256Hex(pinVal, `${msg.challenge}:${sessionId}`) : '';
+      let hmac = '';
+      try {
+        hmac = (msg.pinRequired && pinVal) ? await hmacSha256Hex(pinVal, `${msg.challenge}:${sessionId}`) : '';
+      } catch (err) {
+        clearAuthTimer();
+        hadError = true;
+        setStatus('error', 'Crypto Error', 'WebCrypto HMAC failed (ensure you are using HTTPS).');
+        cleanupSession(true);
+        return;
+      }
       ws.send(JSON.stringify({ type: 'auth_response', sessionId, hmac }));
     } else if (msg.type === 'auth_result') {
+      clearAuthTimer();
+      authDone = true;
       if (!msg.ok) {
+        hadError = true;
         setStatus('error', 'Authentication Failed', msg.message || 'Invalid Access PIN.');
         cleanupSession(true);
         return;
