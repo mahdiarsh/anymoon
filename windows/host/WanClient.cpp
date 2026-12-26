@@ -550,11 +550,18 @@ static bool showIncomingConnectionDialog(const std::wstring& callerName) {
                 DeleteObject(fBtn);
                 return TRUE;
             }
-            if (msg == WM_COMMAND && c) {
-                if (LOWORD(wp) == IDYES) { c->accepted = true; c->done = true; DestroyWindow(w); return 0; }
-                if (LOWORD(wp) == IDNO || LOWORD(wp) == IDCANCEL) { c->accepted = false; c->done = true; DestroyWindow(w); return 0; }
+            if (msg == WM_TIMER && c) {
+                KillTimer(w, 1);
+                c->accepted = false;
+                c->done = true;
+                DestroyWindow(w);
+                return 0;
             }
-            if (msg == WM_CLOSE && c) { c->done = true; DestroyWindow(w); return 0; }
+            if (msg == WM_COMMAND && c) {
+                if (LOWORD(wp) == IDYES) { KillTimer(w, 1); c->accepted = true; c->done = true; DestroyWindow(w); return 0; }
+                if (LOWORD(wp) == IDNO || LOWORD(wp) == IDCANCEL) { KillTimer(w, 1); c->accepted = false; c->done = true; DestroyWindow(w); return 0; }
+            }
+            if (msg == WM_CLOSE && c) { KillTimer(w, 1); c->done = true; DestroyWindow(w); return 0; }
             return DefWindowProcW(w, msg, wp, lp);
         };
         wc.hInstance = GetModuleHandleW(nullptr);
@@ -587,6 +594,7 @@ static bool showIncomingConnectionDialog(const std::wstring& callerName) {
     CreateWindowExW(0, L"BUTTON", L"Decline", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                     dlgW - 30 - btnW, btnY, btnW, btnH, dlg, reinterpret_cast<HMENU>(IDNO), GetModuleHandleW(nullptr), nullptr);
 
+    SetTimer(dlg, 1, 30000, nullptr); // Auto-decline after 30s so stale popups never pile up
     SetForegroundWindow(dlg);
     MessageBeep(MB_ICONINFORMATION);
     MSG msg{};
@@ -938,8 +946,18 @@ bool WanClient::runSingleConnection() {
         std::string tunnelDisplayId = "display-0";
         int tunnelFps = 10;
         std::thread tunnelThread;
+        struct PopupGuard {
+            std::mutex mu;
+            ConnCtx* ctx = nullptr;
+        };
+        std::shared_ptr<PopupGuard> popupGuard = std::make_shared<PopupGuard>();
     } ctx;
+    ctx.popupGuard->ctx = &ctx;
     auto stopTunnel = [&ctx] {
+        {
+            std::lock_guard lk(ctx.popupGuard->mu);
+            ctx.popupGuard->ctx = nullptr;
+        }
         ctx.tunnelRunning.store(false, std::memory_order_release);
         if (ctx.tunnelThread.joinable()) ctx.tunnelThread.join();
     };
@@ -1039,55 +1057,69 @@ bool WanClient::runSingleConnection() {
         std::snprintf(c->rv.config.access_pin, sizeof(c->rv.config.access_pin), "%s", curPin.c_str());
         const bool hasPin = !curPin.empty();
         const bool emptyHmac = (!hmacHex || hmacHex[0] == '\0');
-        bool allowed = false;
+        auto finishAuthAccept = [](ConnCtx* target, const std::string& sidStr) {
+            WanConfig rotatedCfg;
+            bool didRotate = false;
+            {
+                std::lock_guard lock(target->self->mu_);
+                if (target->self->cfg_.pinMode == "rotate") {
+                    std::string newPin = generateDirectToken();
+                    if (!newPin.empty()) {
+                        target->self->cfg_.accessPin = newPin;
+                        std::snprintf(target->rv.config.access_pin, sizeof(target->rv.config.access_pin), "%s", newPin.c_str());
+                        rotatedCfg = target->self->cfg_;
+                        didRotate = true;
+                    }
+                }
+            }
+            if (didRotate && !target->self->testMode_) {
+                saveWanConfig(rotatedCfg);
+            }
+            std::vector<Display> displays = target->self->cb_.availableDisplays
+                ? target->self->cb_.availableDisplays()
+                : std::vector<Display>{};
+            std::string dispJson = buildDisplaysJson(displays);
+            tail_rv_send_auth_result(&target->rv, sidStr.c_str(), true, nullptr, nullptr, dispJson.c_str());
+        };
 
         if (!emptyHmac && hasPin && tail_rv_verify_pin_hmac(&c->rv, sessionId, challenge.c_str(), hmacHex)) {
-            allowed = true;
-        } else if (emptyHmac || !hasPin) {
+            finishAuthAccept(c, sessionId);
+            return;
+        }
+
+        if (emptyHmac || !hasPin) {
+            // CRITICAL: Run the interactive Accept/Decline dialog off the WebSocket receive thread!
+            // Blocking WinHttpWebSocketReceive froze ALL incoming connections (even ones with the valid fixed PIN).
             DWORD sid = 0;
             const bool inService = ProcessIdToSessionId(GetCurrentProcessId(), &sid) && sid == 0;
             std::wstring callerW = i18n::toWide(callerName);
-            if (inService) {
-                std::wstring body = L"Incoming connection from: " + callerW +
-                                    L"\n\nClick YES to Accept or NO to Decline.";
-                int ans = MessageBoxW(
-                    nullptr, body.c_str(), L"AnyMoon — Incoming Connection",
-                    MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | MB_DEFBUTTON2 | MB_SERVICE_NOTIFICATION);
-                allowed = (ans == IDYES);
-            } else {
-                allowed = showIncomingConnectionDialog(callerW);
-            }
-            if (!allowed) {
-                tail_rv_send_auth_result(&c->rv, sessionId, false, "AUTH_FAILED", "Connection declined by host.", nullptr);
-                return;
-            }
-        }
-
-        if (!allowed) {
-            tail_rv_send_auth_result(&c->rv, sessionId, false, "AUTH_FAILED", "Invalid Access PIN.", nullptr);
+            std::string sidCopy(sessionId);
+            auto guard = c->popupGuard;
+            std::thread([guard, sidCopy, callerW, inService, finishAuthAccept]() {
+                bool accepted = false;
+                if (inService) {
+                    std::wstring body = L"Incoming connection from: " + callerW +
+                                        L"\n\nClick YES to Accept or NO to Decline.";
+                    int ans = MessageBoxW(
+                        nullptr, body.c_str(), L"AnyMoon — Incoming Connection",
+                        MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | MB_DEFBUTTON2 | MB_SERVICE_NOTIFICATION);
+                    accepted = (ans == IDYES);
+                } else {
+                    accepted = showIncomingConnectionDialog(callerW);
+                }
+                std::lock_guard lk(guard->mu);
+                if (!guard->ctx) return; // WebSocket already closed
+                if (accepted) {
+                    finishAuthAccept(guard->ctx, sidCopy);
+                } else {
+                    tail_rv_send_auth_result(&guard->ctx->rv, sidCopy.c_str(), false,
+                                             "AUTH_FAILED", "Connection declined by host.", nullptr);
+                }
+            }).detach();
             return;
         }
-        // If configured to rotate password after each connection, generate a new 4-digit PIN now
-        WanConfig rotatedCfg;
-        bool didRotate = false;
-        {
-            std::lock_guard lock(c->self->mu_);
-            if (c->self->cfg_.pinMode == "rotate") {
-                std::string newPin = generateDirectToken();
-                if (!newPin.empty()) {
-                    c->self->cfg_.accessPin = newPin;
-                    std::snprintf(c->rv.config.access_pin, sizeof(c->rv.config.access_pin), "%s", newPin.c_str());
-                    rotatedCfg = c->self->cfg_;
-                    didRotate = true;
-                }
-            }
-        }
-        if (didRotate && !c->self->testMode_) {
-            saveWanConfig(rotatedCfg);
-        }
-        std::vector<Display> displays = c->self->cb_.availableDisplays ? c->self->cb_.availableDisplays() : std::vector<Display>{};
-        std::string dispJson = buildDisplaysJson(displays);
-        tail_rv_send_auth_result(&c->rv, sessionId, true, nullptr, nullptr, dispJson.c_str());
+
+        tail_rv_send_auth_result(&c->rv, sessionId, false, "AUTH_FAILED", "Invalid Access PIN.", nullptr);
     };
     rvCb.on_sdp_offer = [](void* ud, const char* sessionId, const char* sdp,
                            const char* displayId, int fps, int maxBitrateMbps, int showCursor) {
