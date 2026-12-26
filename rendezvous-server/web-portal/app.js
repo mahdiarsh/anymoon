@@ -398,12 +398,16 @@ function bindRemoteInput() {
 
   // Clipboard sync: pasting text into the viewer types/pastes it on the remote PC
   window.addEventListener('paste', (ev) => {
-    if ($('viewerStage').hidden) return;
+    if ($('viewerStage').hidden || !clipboardSyncEnabled) return;
     if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA')) return;
     const text = ev.clipboardData?.getData('text/plain');
     if (text) {
       ev.preventDefault();
-      sendInput({ type: 'text', text });
+      if (tunnelActive) {
+        sendTunnelInput({ kind: 'text', text });
+      } else {
+        sendInput({ type: 'text', text });
+      }
     }
   });
 }

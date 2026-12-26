@@ -155,7 +155,7 @@ bool captureMonitorJpegBase64(const RECT& monRect, int maxW, int& outW, int& out
             opt.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
             VARIANT var{};
             var.vt = VT_R4;
-            var.fltVal = 0.80f;
+            var.fltVal = 0.85f;
             props->Write(1, &opt, &var);
         }
         WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
@@ -238,6 +238,31 @@ void injectTunnelInput(const RECT& monRect, const char* rawJson) {
             in.ki.wVk = vk;
             in.ki.dwFlags = (action == "up") ? KEYEVENTF_KEYUP : 0;
             SendInput(1, &in, sizeof(in));
+        }
+    } else if (kind == "text") {
+        const std::string text = r.str("text");
+        if (!text.empty() && text.size() <= 16384) {
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+            if (wlen > 0) {
+                std::wstring wstr(static_cast<size_t>(wlen), L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wstr.data(), wlen);
+                std::vector<INPUT> inputs;
+                inputs.reserve(static_cast<size_t>(wlen) * 2);
+                for (wchar_t ch : wstr) {
+                    if (ch == L'\r') continue;
+                    INPUT down{};
+                    down.type = INPUT_KEYBOARD;
+                    down.ki.wScan = ch;
+                    down.ki.dwFlags = KEYEVENTF_UNICODE;
+                    INPUT up = down;
+                    up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+                    inputs.push_back(down);
+                    inputs.push_back(up);
+                }
+                if (!inputs.empty()) {
+                    SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+                }
+            }
         }
     }
 }

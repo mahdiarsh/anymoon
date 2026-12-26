@@ -77,6 +77,7 @@ private:
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy);
     void syncAudioLocked(bool wantAudio);
+    void startClipboardSync();
 
     Rtc& rtc_;
     Display display_;
@@ -96,6 +97,9 @@ private:
     std::atomic_bool connected_{false};
     std::atomic_bool closed_{false};
     std::atomic_bool dcOpen_{false};
+    std::atomic_bool clipStarted_{false};
+    std::atomic_bool clipStop_{false};
+    std::thread clipThread_;
     std::atomic<uint64_t> connectedAtMs_{0};
     std::atomic<uint64_t> lastKeyframeReqMs_{0};
     std::atomic<uint64_t> lastSasReqMs_{0};

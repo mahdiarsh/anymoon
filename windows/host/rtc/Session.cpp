@@ -14,6 +14,29 @@ std::string toUpperAscii(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
 }
+constexpr int kMinStableBitrateBps = 1800000;
+
+std::string readClipboardUtf8() {
+    if (!OpenClipboard(nullptr)) return {};
+    std::string out;
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    if (hData) {
+        const wchar_t* wstr = static_cast<const wchar_t*>(GlobalLock(hData));
+        if (wstr) {
+            int wlen = static_cast<int>(wcsnlen(wstr, 16384));
+            if (wlen > 0) {
+                int ulen = WideCharToMultiByte(CP_UTF8, 0, wstr, wlen, nullptr, 0, nullptr, nullptr);
+                if (ulen > 0 && ulen <= 49152) {
+                    out.resize(static_cast<size_t>(ulen));
+                    WideCharToMultiByte(CP_UTF8, 0, wstr, wlen, out.data(), ulen, nullptr, nullptr);
+                }
+            }
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
 } // namespace
 
 Rtc::Rtc() = default;
@@ -50,7 +73,7 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     stats->captureFps.store(fps, std::memory_order_relaxed);
     stats->showCursor.store(showCursor, std::memory_order_relaxed);
     stats->maxBitrate = maxBitrate;
-    startBitrate_ = std::clamp(int(width * height * fps * 0.06), 1500000, 16000000);
+    startBitrate_ = std::clamp(int(width * height * fps * 0.06), 2500000, 12000000);
 
     moonrtc_config_t cfg{};
     cfg.user_data = this;
@@ -60,8 +83,9 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     cfg.on_target_bitrate = &Session::onTargetBitrateCb;
     cfg.on_datachannel_open = &Session::onDataChannelOpenCb;
     cfg.on_datachannel_message = &Session::onDataChannelMessageCb;
-    cfg.min_bitrate_bps = 300000u;
-    cfg.max_bitrate_bps = static_cast<uint32_t>(std::max(300000, maxBitrate_));
+    const uint32_t maxBps = static_cast<uint32_t>(std::max(300000, maxBitrate_));
+    cfg.min_bitrate_bps = std::min(static_cast<uint32_t>(kMinStableBitrateBps), maxBps);
+    cfg.max_bitrate_bps = maxBps;
     cfg.mtu = 1200u;
     cfg.tailscale_only = 1;
 
@@ -76,6 +100,9 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
 }
 
 Session::~Session() {
+    closed_.store(true, std::memory_order_release);
+    clipStop_.store(true, std::memory_order_release);
+    if (clipThread_.joinable()) clipThread_.join();
     const bool hadTransport = (transport_ != nullptr);
     if (hadTransport) http::globalTransferPacer().sessionEnded();
     loopback_.stop();
@@ -116,7 +143,8 @@ void Session::onRequestKeyframeCb(void* ud) {
 void Session::onTargetBitrateCb(void* ud, uint32_t bps) {
     auto* self = static_cast<Session*>(ud);
     const int cap = std::max(300000, self->maxBitrateAtomic_.load(std::memory_order_relaxed));
-    const int clamped = std::clamp(static_cast<int>(bps), 300000, cap);
+    const int floorBps = std::min(kMinStableBitrateBps, cap);
+    const int clamped = std::clamp(static_cast<int>(bps), floorBps, cap);
     const int prev = self->lastTargetBitrate_.exchange(clamped, std::memory_order_relaxed);
     const int effectivePrev = std::min(prev, cap);
     if (tr_pacer_bitrate_dropped(effectivePrev, clamped)) {
@@ -128,10 +156,33 @@ void Session::onTargetBitrateCb(void* ud, uint32_t bps) {
     }
 }
 
+void Session::startClipboardSync() {
+    if (clipStarted_.exchange(true, std::memory_order_acq_rel)) return;
+    clipThread_ = std::thread([this]() {
+        DWORD lastSeq = GetClipboardSequenceNumber();
+        while (!clipStop_.load(std::memory_order_acquire) && !closed_.load(std::memory_order_acquire)) {
+            for (int i = 0; i < 4; ++i) {
+                if (clipStop_.load(std::memory_order_acquire) || closed_.load(std::memory_order_acquire)) return;
+                Sleep(100);
+            }
+            if (!dcOpen_.load(std::memory_order_acquire)) continue;
+            DWORD seq = GetClipboardSequenceNumber();
+            if (seq == lastSeq) continue;
+            lastSeq = seq;
+            std::string text = readClipboardUtf8();
+            if (text.empty()) continue;
+            auto doc = MutJsonDoc::object();
+            doc.root().set("type", "clipboard").set("text", text);
+            sendMessage(doc.dump());
+        }
+    });
+}
+
 void Session::onDataChannelOpenCb(void* ud, const char* label) {
     auto* self = static_cast<Session*>(ud);
     if (label && std::strcmp(label, "mouse") == 0) return;
     self->dcOpen_.store(true, std::memory_order_release);
+    self->startClipboardSync();
 }
 
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
@@ -281,7 +332,8 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         moonrtc_set_preferred_codec(transport_, wantH265 ? "H265" : "H264");
         const bool tailscaleOnly = !direct && ip != "127.0.0.1" && ip != "::1";
         moonrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
-        moonrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
+        const uint32_t maxBps = static_cast<uint32_t>(std::max(300000, maxBitrate_));
+        moonrtc_set_bitrate_limits(transport_, std::min(static_cast<uint32_t>(kMinStableBitrateBps), maxBps), maxBps);
 
         if (direct && !stunHost.empty() && stunPort > 0) {
             char srflxIp[64]{};
@@ -351,7 +403,8 @@ void Session::configureStream(int fps, int cap) {
            !lastTargetBitrate_.compare_exchange_weak(prevTarget, clampedCap, std::memory_order_relaxed)) {}
     rateConfigured_ = true;
     if (transport_) {
-        moonrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(clampedCap));
+        const uint32_t maxBps = static_cast<uint32_t>(clampedCap);
+        moonrtc_set_bitrate_limits(transport_, std::min(static_cast<uint32_t>(kMinStableBitrateBps), maxBps), maxBps);
     }
     {
         std::lock_guard lock(videoMutex_);
@@ -505,4 +558,27 @@ std::string Session::srflxAddress() const {
     return std::string(st.srflx_ip) + ":" + std::to_string(st.srflx_port);
 }
 
+constexpr int kMinStableBitrateBps = 1800000;
+
+std::string readClipboardUtf8() {
+    if (!OpenClipboard(nullptr)) return {};
+    std::string out;
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    if (hData) {
+        const wchar_t* wstr = static_cast<const wchar_t*>(GlobalLock(hData));
+        if (wstr) {
+            int wlen = static_cast<int>(wcsnlen(wstr, 16384));
+            if (wlen > 0) {
+                int ulen = WideCharToMultiByte(CP_UTF8, 0, wstr, wlen, nullptr, 0, nullptr, nullptr);
+                if (ulen > 0 && ulen <= 49152) {
+                    out.resize(static_cast<size_t>(ulen));
+                    WideCharToMultiByte(CP_UTF8, 0, wstr, wlen, out.data(), ulen, nullptr, nullptr);
+                }
+            }
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
 } // namespace tv
