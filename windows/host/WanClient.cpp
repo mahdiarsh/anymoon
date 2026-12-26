@@ -613,8 +613,8 @@ WanConfig loadWanConfig() {
     auto w = doc.root()["wan"];
     if (!w.isObject()) return cfg;
 
-    cfg.enabled = w.boolean("enabled", false);
-    if (auto u = w.str("rendezvousUrl"); !u.empty()) cfg.rendezvousUrl = std::move(u);
+    cfg.enabled = w.boolean("enabled", true);
+    if (auto u = w.str("rendezvousUrl"); !u.empty() && parseWsUrl(u).valid) cfg.rendezvousUrl = std::move(u);
     cfg.deviceId = w.str("deviceId");
     cfg.deviceSecretCommit = w.str("deviceSecretCommit");
     cfg.accessPin = w.str("accessPin");

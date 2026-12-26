@@ -16,7 +16,7 @@ namespace tv {
 struct WanConfig {
     static constexpr const char* kDefaultStunServer = "stun:stun.l.google.com:19302";
 
-    bool enabled = false;
+    bool enabled = true;
     std::string rendezvousUrl = defaults::defaultRendezvousUrlUtf8();
     std::string deviceId;           // 9 digits
     std::string deviceSecretCommit; // 64 lower-hex SHA-256(randomSecret)
