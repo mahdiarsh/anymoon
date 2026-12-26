@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-set(ANYMOON_VERSION "2.0.13" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
+set(ANYMOON_VERSION "2.0.14" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
 string(REGEX REPLACE "^[vV]" "" _tv_ver "${ANYMOON_VERSION}")
 if(_tv_ver MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
   set(TV_NUMERIC_VERSION "${CMAKE_MATCH_1}")

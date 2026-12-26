@@ -584,7 +584,7 @@ static LRESULT onCreate(HWND w) {
     if (settingsPinEdit) {
         SendMessageW(settingsPinEdit, WM_SETFONT, reinterpret_cast<WPARAM>(makeUnifiedEditFont()), TRUE);
         SendMessageW(settingsPinEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"4-digit PIN (empty = ask Accept)"));
-        SendMessageW(settingsPinEdit, EM_LIMITTEXT, 16, 0);
+        SendMessageW(settingsPinEdit, EM_LIMITTEXT, 32, 0);
     }
     settingsAliasEdit = CreateWindowExW(
         0, L"EDIT", L"",

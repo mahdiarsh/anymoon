@@ -500,7 +500,12 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             auto u = body.str("rendezvousUrl");
             if (!u.empty()) next.rendezvousUrl = std::move(u);
         }
-        if (body["accessPin"].isString()) next.accessPin = body.str("accessPin");
+        if (body["accessPin"].isString()) {
+            auto p = body.str("accessPin");
+            while (!p.empty() && (p.front() == ' ' || p.front() == '\t' || p.front() == '\r' || p.front() == '\n')) p.erase(p.begin());
+            while (!p.empty() && (p.back() == ' ' || p.back() == '\t' || p.back() == '\r' || p.back() == '\n')) p.pop_back();
+            next.accessPin = std::move(p);
+        }
         if (body["pinMode"].isString()) {
             auto pm = body.str("pinMode");
             if (pm == "keep" || pm == "custom" || pm == "rotate") next.pinMode = std::move(pm);

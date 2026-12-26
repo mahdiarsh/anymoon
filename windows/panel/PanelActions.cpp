@@ -815,12 +815,31 @@ void activate(int id) {
                 pinVal.resize(wcslen(pinVal.c_str()));
             }
         }
+        while (!pinVal.empty() && (pinVal.front() == L' ' || pinVal.front() == L'\t' || pinVal.front() == L'\r' || pinVal.front() == L'\n')) {
+            pinVal.erase(pinVal.begin());
+        }
+        while (!pinVal.empty() && (pinVal.back() == L' ' || pinVal.back() == L'\t' || pinVal.back() == L'\r' || pinVal.back() == L'\n')) {
+            pinVal.pop_back();
+        }
+        if (settingsPinModeDraft == "custom" && pinVal.empty()) {
+            showModernAlert(window, L"Password Required", L"Please enter a custom password before saving.", true);
+            return;
+        }
         auto doc = tv::MutJsonDoc::object();
         doc.root().set("accessPin", utf8(pinVal));
         doc.root().set("pinMode", settingsPinModeDraft);
         sendWanAction(doc.dump());
-        settingsOpen = false;
+        model.wanAccessPin = pinVal;
+        model.wanPinMode = settingsPinModeDraft;
+        if (!pinVal.empty()) model.directToken = pinVal;
+        if (settingsPinEdit && IsWindow(settingsPinEdit)) {
+            SetWindowTextW(settingsPinEdit, pinVal.c_str());
+        }
         render(true);
+        showModernAlert(window, L"Password Saved",
+                        pinVal.empty() ? L"Password cleared. Connections will require Accept popup."
+                                       : L"Your password settings have been saved.",
+                        false);
         return;
     }
     case SetUrlDefaultBtn: {

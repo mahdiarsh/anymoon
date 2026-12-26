@@ -643,6 +643,8 @@ WanConfig loadWanConfig() {
     cfg.deviceId = w.str("deviceId");
     cfg.deviceSecretCommit = w.str("deviceSecretCommit");
     cfg.accessPin = w.str("accessPin");
+    while (!cfg.accessPin.empty() && (cfg.accessPin.front() == ' ' || cfg.accessPin.front() == '\t' || cfg.accessPin.front() == '\r' || cfg.accessPin.front() == '\n')) cfg.accessPin.erase(cfg.accessPin.begin());
+    while (!cfg.accessPin.empty() && (cfg.accessPin.back() == ' ' || cfg.accessPin.back() == '\t' || cfg.accessPin.back() == '\r' || cfg.accessPin.back() == '\n')) cfg.accessPin.pop_back();
     if (auto pm = w.str("pinMode"); pm == "keep" || pm == "custom" || pm == "rotate") cfg.pinMode = std::move(pm);
     if (auto st = w.str("stunServer"); !st.empty()) cfg.stunServer = std::move(st);
     return cfg;
@@ -724,6 +726,8 @@ bool WanClient::applyConfig(const WanConfig& next, bool persist, bool regen, std
     }
 
     WanConfig updated = next;
+    while (!updated.accessPin.empty() && (updated.accessPin.front() == ' ' || updated.accessPin.front() == '\t' || updated.accessPin.front() == '\r' || updated.accessPin.front() == '\n')) updated.accessPin.erase(updated.accessPin.begin());
+    while (!updated.accessPin.empty() && (updated.accessPin.back() == ' ' || updated.accessPin.back() == '\t' || updated.accessPin.back() == '\r' || updated.accessPin.back() == '\n')) updated.accessPin.pop_back();
     if (updated.deviceSecretCommit.size() != 64) {
         updated.deviceSecretCommit = generateSecretCommit();
     }
@@ -735,8 +739,14 @@ bool WanClient::applyConfig(const WanConfig& next, bool persist, bool regen, std
         return false;
     }
 
+    bool needReconnect = regen;
     {
         std::lock_guard lock(mu_);
+        if (cfg_.enabled != updated.enabled ||
+            cfg_.rendezvousUrl != updated.rendezvousUrl ||
+            cfg_.deviceId != updated.deviceId) {
+            needReconnect = true;
+        }
         cfg_ = updated;
         if (regen) {
             formattedId_.clear();
@@ -745,18 +755,22 @@ bool WanClient::applyConfig(const WanConfig& next, bool persist, bool regen, std
             char fmt[12]{};
             if (tail_rv_format_id(cfg_.deviceId.c_str(), fmt)) formattedId_ = fmt;
         }
-        ++generation_;
-        if (!cfg_.enabled) {
-            state_ = "disconnected";
-            lastError_.clear();
-            srflx_.clear();
+        if (needReconnect) {
+            ++generation_;
+            if (!cfg_.enabled) {
+                state_ = "disconnected";
+                lastError_.clear();
+                srflx_.clear();
+            }
         }
     }
 
-    reconnectNow_.store(true, std::memory_order_release);
-    if (HINTERNET ws = static_cast<HINTERNET>(activeWs_.exchange(nullptr, std::memory_order_acq_rel))) {
-        WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
-        WinHttpCloseHandle(ws);
+    if (needReconnect) {
+        reconnectNow_.store(true, std::memory_order_release);
+        if (HINTERNET ws = static_cast<HINTERNET>(activeWs_.exchange(nullptr, std::memory_order_acq_rel))) {
+            WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+            WinHttpCloseHandle(ws);
+        }
     }
     return true;
 }
@@ -993,7 +1007,13 @@ bool WanClient::runSingleConnection() {
         c->pendingCallers[sessionId] = caller;
         std::string challenge = generateChallengeHex();
         c->pendingChallenges[sessionId] = challenge;
-        const bool pinReq = (c->rv.config.access_pin[0] != '\0');
+        std::string curPin;
+        {
+            std::lock_guard lock(c->self->mu_);
+            curPin = c->self->cfg_.accessPin;
+        }
+        std::snprintf(c->rv.config.access_pin, sizeof(c->rv.config.access_pin), "%s", curPin.c_str());
+        const bool pinReq = !curPin.empty();
         tail_rv_send_auth_challenge(&c->rv, sessionId, challenge.c_str(), pinReq);
     };
     rvCb.on_auth_response = [](void* ud, const char* sessionId, const char* hmacHex) {
@@ -1011,7 +1031,13 @@ bool WanClient::runSingleConnection() {
             c->pendingCallers.erase(cit);
         }
 
-        const bool hasPin = (c->rv.config.access_pin[0] != '\0');
+        std::string curPin;
+        {
+            std::lock_guard lock(c->self->mu_);
+            curPin = c->self->cfg_.accessPin;
+        }
+        std::snprintf(c->rv.config.access_pin, sizeof(c->rv.config.access_pin), "%s", curPin.c_str());
+        const bool hasPin = !curPin.empty();
         const bool emptyHmac = (!hmacHex || hmacHex[0] == '\0');
         bool allowed = false;
 
