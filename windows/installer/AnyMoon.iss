@@ -38,11 +38,15 @@ CloseApplications=force
 RestartApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-VersionInfoVersion=2.0.10.0
+VersionInfoVersion={#MyAppVersion}.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=AnyMoon Remote Desktop Setup
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=2.0.10.0
+VersionInfoProductVersion={#MyAppVersion}.0
+#ifdef UseSignTool
+SignTool=anymoon_signtool
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

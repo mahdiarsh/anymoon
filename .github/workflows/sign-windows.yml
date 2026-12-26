@@ -1,0 +1,69 @@
+name: Sign Windows Release (Optional)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to sign (e.g. v2.0.12)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  sign-windows:
+    name: Sign AnyMoon Windows Binaries
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check signing certificate secrets
+        id: check
+        shell: pwsh
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WIN_CERT_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:WIN_CERT_PASSWORD)) {
+            Write-Host "WIN_CERT_PFX_BASE64 / WIN_CERT_PASSWORD secrets are not configured yet. Skipping signing."
+            "configured=false" >> $env:GITHUB_OUTPUT
+          } else {
+            "configured=true" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Download release assets
+        if: steps.check.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release-in -Force | Out-Null
+          gh release download "${{ inputs.tag }}" -p "AnyMoon-Setup.exe" -p "AnyMoon-windows-x64-portable.zip" -D release-in
+
+      - name: Sign AnyMoon-Setup.exe and AnyMoon.exe inside portable ZIP
+        if: steps.check.outputs.configured == 'true'
+        shell: pwsh
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          Expand-Archive -Path release-in/AnyMoon-windows-x64-portable.zip -DestinationPath portable-work -Force
+          .\windows\installer\sign-release.ps1 -Files @(
+            "portable-work\AnyMoon.exe",
+            "release-in\AnyMoon-Setup.exe"
+          )
+          Remove-Item release-in/AnyMoon-windows-x64-portable.zip -Force
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path portable-work).Path, (Resolve-Path release-in).Path + "\AnyMoon-windows-x64-portable.zip", [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+      - name: Upload signed assets back to GitHub Release
+        if: steps.check.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release upload "${{ inputs.tag }}" `
+            release-in/AnyMoon-Setup.exe `
+            release-in/AnyMoon-windows-x64-portable.zip `
+            --clobber
