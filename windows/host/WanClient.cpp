@@ -119,7 +119,22 @@ bool captureMonitorJpegBase64(const RECT& monRect, int maxW, int& outW, int& out
     DeleteDC(hdcMem);
     ReleaseDC(nullptr, hdcScreen);
 
-    // Encode 32bpp BGRA buffer to JPEG via WIC
+    // Convert 32bpp BGRA buffer to 24bpp BGR (Windows WIC JPEG encoder does not accept 32bppBGRA;
+    // passing 32bpp bytes into a negotiated 24bppBGR frame caused vertical stripes & color loss).
+    const UINT stride24 = (static_cast<UINT>(dstW) * 3u + 3u) & ~3u;
+    std::vector<uint8_t> bgr24(static_cast<size_t>(stride24) * static_cast<size_t>(dstH));
+    const uint8_t* srcBase = reinterpret_cast<const uint8_t*>(bits);
+    for (int y = 0; y < dstH; ++y) {
+        const uint8_t* srcRow = srcBase + static_cast<size_t>(y) * static_cast<size_t>(dstW) * 4u;
+        uint8_t* dstRow = bgr24.data() + static_cast<size_t>(y) * stride24;
+        for (int x = 0; x < dstW; ++x) {
+            dstRow[x * 3 + 0] = srcRow[x * 4 + 0]; // B
+            dstRow[x * 3 + 1] = srcRow[x * 4 + 1]; // G
+            dstRow[x * 3 + 2] = srcRow[x * 4 + 2]; // R
+        }
+    }
+
+    // Encode 24bpp BGR buffer to JPEG via WIC
     IWICImagingFactory* fac = nullptr;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&fac))) || !fac) {
@@ -140,16 +155,19 @@ bool captureMonitorJpegBase64(const RECT& monRect, int maxW, int& outW, int& out
             opt.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
             VARIANT var{};
             var.vt = VT_R4;
-            var.fltVal = 0.72f;
+            var.fltVal = 0.80f;
             props->Write(1, &opt, &var);
-            props->Release();
         }
-        WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
-        if (SUCCEEDED(frame->Initialize(nullptr)) &&
+        WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+        const bool frameInitOk = SUCCEEDED(frame->Initialize(props));
+        if (props) { props->Release(); props = nullptr; }
+        const bool writeOk = frameInitOk &&
             SUCCEEDED(frame->SetSize(UINT(dstW), UINT(dstH))) &&
             SUCCEEDED(frame->SetPixelFormat(&fmt)) &&
-            SUCCEEDED(frame->WritePixels(UINT(dstH), UINT(dstW * 4), UINT(dstW * dstH * 4),
-                                         reinterpret_cast<BYTE*>(bits))) &&
+            (IsEqualGUID(fmt, GUID_WICPixelFormat24bppBGR)
+                ? SUCCEEDED(frame->WritePixels(UINT(dstH), stride24, static_cast<UINT>(bgr24.size()), bgr24.data()))
+                : SUCCEEDED(frame->WritePixels(UINT(dstH), UINT(dstW * 4), UINT(dstW * dstH * 4), reinterpret_cast<BYTE*>(bits))));
+        if (writeOk &&
             SUCCEEDED(frame->Commit()) &&
             SUCCEEDED(enc->Commit())) {
             STATSTG st{};
