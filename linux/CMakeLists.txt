@@ -12,6 +12,7 @@ set(MOONRTC_DTLS_SERVER_ONLY ON CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../moonrtc" "${CMAKE_CURRENT_BINARY_DIR}/moonrtc")
 
 find_package(PkgConfig REQUIRED)
+find_package(OpenSSL REQUIRED)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
@@ -108,6 +109,8 @@ set(TR_LINUX_SOURCES
   src/host/tr_host_offer.c
   src/host/tr_host_sessions.c
   src/host/tr_host_transfer.c
+  src/host/tr_wan_client.c
+  "${TR_SHARED_DIR}/AnyRendezvous.c"
   src/capture/tr_capture_hypr.c
   src/capture/tr_capture_displays.c
   src/capture/tr_capture_wayland.c
@@ -165,7 +168,7 @@ target_compile_options(anymoon PRIVATE
   $<$<CONFIG:Release>:-Os -ffunction-sections -fdata-sections -fvisibility=hidden -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -fomit-frame-pointer -fno-ident -fmerge-all-constants>
   $<$<AND:$<CONFIG:Release>,$<C_COMPILER_ID:GNU>>:-flto=auto>
 )
-set_source_files_properties(${TR_WL_GENERATED_SRCS} PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
+set_source_files_properties(${TR_WL_GENERATED_SRCS} "${TR_SHARED_DIR}/AnyRendezvous.c" PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
 
 target_link_options(anymoon PRIVATE
   $<$<CONFIG:Release>:-Wl,--gc-sections -Wl,--as-needed -Wl,--build-id=none>
@@ -175,6 +178,8 @@ target_link_libraries(anymoon PRIVATE
   moonrtc
   anyopus
   anyhttp
+  OpenSSL::SSL
+  OpenSSL::Crypto
   PkgConfig::WAYLAND_CLIENT
   dl
   pthread

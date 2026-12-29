@@ -275,6 +275,22 @@ static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
         snprintf(st->direct_error, sizeof(st->direct_error), "%s", derr ? derr : "");
     }
 
+    const tr_jv_t *wan = tr_jv_get(root, "wan");
+    if (tr_jv_is_obj(wan)) {
+        st->wan_enabled = tr_jv_bool(tr_jv_get(wan, "enabled"), true);
+        const char *wst = tr_jv_str(tr_jv_get(wan, "state"), "disconnected");
+        snprintf(st->wan_state, sizeof(st->wan_state), "%s", wst);
+        const char *wfid = tr_jv_str(tr_jv_get(wan, "formattedId"), NULL);
+        if (!wfid || !wfid[0]) wfid = tr_jv_str(tr_jv_get(wan, "deviceId"), "");
+        snprintf(st->wan_device_id, sizeof(st->wan_device_id), "%s", wfid ? wfid : "");
+        const char *wpin = tr_jv_str(tr_jv_get(wan, "accessPin"), "");
+        snprintf(st->wan_access_pin, sizeof(st->wan_access_pin), "%s", wpin ? wpin : "");
+        const char *wsrflx = tr_jv_str(tr_jv_get(wan, "srflx"), "");
+        snprintf(st->wan_nat_status, sizeof(st->wan_nat_status), "%s", wsrflx ? wsrflx : "");
+        const char *werr = tr_jv_str(tr_jv_get(wan, "error"), "");
+        snprintf(st->wan_error, sizeof(st->wan_error), "%s", werr ? werr : "");
+    }
+
     const tr_jv_t *upd = tr_jv_get(root, "update");
     const char *ver = tr_jv_str(tr_jv_get(upd, "current"), NULL);
     if (ver && ver[0]) snprintf(st->version, sizeof(st->version), "%s", ver);
@@ -320,6 +336,46 @@ bool tr_panel_post_local_direct(uint16_t port, const char *json_body, tr_panel_s
     const char *dtok = tr_jv_str(tr_jv_get(root, "token"), NULL);
     if (dtok) snprintf(st->direct_token, sizeof(st->direct_token), "%s", dtok);
     st->direct_error[0] = '\0';
+    tr_json_free(root);
+    return true;
+}
+
+bool tr_panel_post_local_wan(uint16_t port, const char *json_body, tr_panel_state_t *st,
+                             char *err_out, size_t err_cap) {
+    if (err_out && err_cap > 0) err_out[0] = '\0';
+    if (port == 0) return false;
+
+    char buf[4096];
+    const char *body = NULL;
+    size_t blen = 0;
+    int status = 0;
+    if (!tr_panel_local_http_request(port, "POST", "/api/wan", json_body, 1500,
+                                     buf, sizeof(buf), &body, &blen, &status)) {
+        return false;
+    }
+    tr_jv_t *root = (body && blen > 0) ? tr_json_parse(body, blen) : NULL;
+    if (status != 200) {
+        if (err_out && err_cap > 0 && tr_jv_is_obj(root)) {
+            const char *e = tr_jv_str(tr_jv_get(root, "error"), NULL);
+            if (e && e[0]) snprintf(err_out, err_cap, "%s", e);
+        }
+        tr_json_free(root);
+        return false;
+    }
+    if (!root || !tr_jv_is_obj(root)) {
+        tr_json_free(root);
+        return false;
+    }
+    st->wan_enabled = tr_jv_bool(tr_jv_get(root, "enabled"), st->wan_enabled);
+    const char *wst = tr_jv_str(tr_jv_get(root, "state"), NULL);
+    if (wst) snprintf(st->wan_state, sizeof(st->wan_state), "%s", wst);
+    const char *wfid = tr_jv_str(tr_jv_get(root, "formattedId"), NULL);
+    if (!wfid || !wfid[0]) wfid = tr_jv_str(tr_jv_get(root, "deviceId"), NULL);
+    if (wfid) snprintf(st->wan_device_id, sizeof(st->wan_device_id), "%s", wfid);
+    const char *wpin = tr_jv_str(tr_jv_get(root, "accessPin"), NULL);
+    if (wpin) snprintf(st->wan_access_pin, sizeof(st->wan_access_pin), "%s", wpin);
+    const char *werr = tr_jv_str(tr_jv_get(root, "error"), "");
+    snprintf(st->wan_error, sizeof(st->wan_error), "%s", werr ? werr : "");
     tr_json_free(root);
     return true;
 }
@@ -423,7 +479,11 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
     st->display_count = 1;
     st->launch_at_login = true;
 
-    st->share_tab = TR_TAB_TAILSCALE;
+    st->share_tab = TR_TAB_WAN;
+    st->wan_enabled = true;
+    snprintf(st->wan_state, sizeof(st->wan_state), "connected");
+    snprintf(st->wan_device_id, sizeof(st->wan_device_id), "482-915-703");
+    snprintf(st->wan_access_pin, sizeof(st->wan_access_pin), "3433");
     st->direct_enabled = false;
     st->direct_port = 7444;
     snprintf(st->direct_token, sizeof(st->direct_token), "a8f3c92e1b4d7065");

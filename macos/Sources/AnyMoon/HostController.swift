@@ -20,7 +20,8 @@ final class HostController {
         guard let self else { return false }
         return await self.dropProbe.pasteAt(normX: normX, normY: normY, displayID: displayID)
     }
-    private var deviceName: String { Host.current().localizedName ?? "Mac" }
+    private var deviceName: String { wan.config.effectiveDisplayName }
+    lazy var wan = WanClient(host: self)
     var access: TSAccess?
     var networkError: String?
     var displayError: String?
@@ -169,6 +170,7 @@ final class HostController {
                     "codecs": media.supportedCodecs, "localSettings": req.local,
                     "update": AppUpdater.shared.remoteStatusPayload(),
                     "direct": directStatusPayload(includeToken: req.local),
+                    "wan": wan.statusPayload(),
                     "lan": localLANs.map(\.dictionary)
                 ]
                 if !req.direct {
@@ -239,6 +241,44 @@ final class HostController {
                 }
                 _ = try await updateDirect(enabled: enabled, port: portValue, rotateToken: rotateToken)
                 response = directStatusPayload(includeToken: true)
+            case ("POST", "/api/wan"):
+                guard req.local else { throw PlatformError("Local access required.", status: 403) }
+                let body = try JSONObject.decode(req.body)
+                let enabled = try JSONObject.optBool(body, "enabled")
+                let url = try JSONObject.optString(body, "rendezvousUrl")
+                let resetServer = (try JSONObject.optBool(body, "resetServer")) == true
+                let pin = try JSONObject.optString(body, "accessPin")
+                let pinMode = try JSONObject.optString(body, "pinMode")
+                let displayName = try JSONObject.optString(body, "displayName")
+                let recordingsDir = try JSONObject.optString(body, "recordingsDir")
+                let regen = (try JSONObject.optBool(body, "regenerateId")) == true
+                wan.update(
+                    enabled: enabled,
+                    rendezvousURL: url,
+                    resetServer: resetServer,
+                    accessPin: pin,
+                    pinMode: pinMode,
+                    displayName: displayName,
+                    recordingsDir: recordingsDir,
+                    regenerateId: regen
+                )
+                response = wan.statusPayload()
+            case ("POST", "/api/recordings/open"):
+                guard req.local else { throw PlatformError("Local access required.", status: 403) }
+                let dirPath = wan.config.effectiveRecordingsDir
+                let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+                try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                NSWorkspace.shared.open(dirURL)
+                response = ["ok": true, "dir": dirPath]
+            case ("POST", "/api/quit"):
+                guard req.local else { throw PlatformError("Local access required.", status: 403) }
+                wan.stop()
+                media.endDirectViewers()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    NSApp.terminate(nil)
+                }
+                response = ["ok": true]
             case ("POST", "/api/offer"):
                 do {
                     PlatformPower.wakeDisplay()

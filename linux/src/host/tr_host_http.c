@@ -2,9 +2,12 @@
 #include "tr_settings.h"
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define TR_AUTH_MAX_FAILS            10
 #define TR_AUTH_WINDOW_MS            60000ULL
@@ -133,7 +136,199 @@ static bool is_direct_cookie_valid(tr_host_t *host, const anyhttp_req_t *req, ui
 
 static bool host_is_streaming(const anyhttp_req_t *req, void *userdata) {
     (void)userdata;
-    return strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/files/upload") == 0;
+    return strcmp(req->method, "POST") == 0 &&
+           (strcmp(req->path, "/api/files/upload") == 0 ||
+            strcmp(req->path, "/api/recordings/save") == 0);
+}
+
+static void resolve_recordings_dir(tr_host_t *host, char *out, size_t cap) {
+    if (host && host->wan) {
+        tr_wan_status_t ws;
+        tr_wan_get_status(host->wan, &ws);
+        if (ws.recordings_dir[0]) {
+            snprintf(out, cap, "%s", ws.recordings_dir);
+            return;
+        }
+    }
+    const char *home = getenv("HOME");
+    if (home && home[0]) {
+        snprintf(out, cap, "%s/Documents/AnyMoon Recorder", home);
+    } else {
+        snprintf(out, cap, "/tmp/AnyMoon Recorder");
+    }
+}
+
+static void ensure_dir_recursive(const char *path) {
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    size_t len = strlen(tmp);
+    if (len == 0) return;
+    if (tmp[len - 1] == '/') tmp[len - 1] = '\0';
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            (void)mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    (void)mkdir(tmp, 0755);
+}
+
+typedef struct {
+    FILE *fp;
+    size_t bytes;
+    bool error;
+} rec_stream_ctx_t;
+
+static bool rec_stream_chunk(const uint8_t *data, size_t len, void *userdata) {
+    rec_stream_ctx_t *ctx = (rec_stream_ctx_t *)userdata;
+    if (!ctx || !ctx->fp || ctx->error) return false;
+    if (ctx->bytes + len > 2ULL * 1024ULL * 1024ULL * 1024ULL) {
+        ctx->error = true;
+        return false;
+    }
+    if (len > 0 && fwrite(data, 1, len, ctx->fp) != len) {
+        ctx->error = true;
+        return false;
+    }
+    ctx->bytes += len;
+    return true;
+}
+
+static void handle_recordings_save(tr_host_t *host, anyhttp_conn_t *conn, const anyhttp_req_t *req) {
+    static const char kCors[] =
+        "Access-Control-Allow-Origin: *\r\n"
+        "Access-Control-Allow-Methods: POST, OPTIONS\r\n"
+        "Access-Control-Allow-Headers: Content-Type, X-Filename\r\n"
+        "Access-Control-Allow-Private-Network: true\r\n";
+
+    char raw_name[192] = {0};
+    if (!anyhttp_query_param(req, "filename", raw_name, sizeof(raw_name)) || !raw_name[0]) {
+        const char *hdr = anyhttp_header(req, "X-Filename");
+        if (hdr && hdr[0]) snprintf(raw_name, sizeof(raw_name), "%s", hdr);
+    }
+    if (!raw_name[0]) snprintf(raw_name, sizeof(raw_name), "AnyMoon-Recording.webm");
+
+    char safe_name[160];
+    size_t j = 0;
+    for (size_t i = 0; raw_name[i] && j + 1 < sizeof(safe_name); ++i) {
+        unsigned char c = (unsigned char)raw_name[i];
+        if (c == '/' || c == '\\' || c < 0x20 || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+            safe_name[j++] = '_';
+        } else {
+            safe_name[j++] = (char)c;
+        }
+    }
+    safe_name[j] = '\0';
+    if (safe_name[0] == '.' || !safe_name[0]) snprintf(safe_name, sizeof(safe_name), "AnyMoon-Recording.webm");
+
+    char dir[PATH_MAX];
+    resolve_recordings_dir(host, dir, sizeof(dir));
+    ensure_dir_recursive(dir);
+
+    char full_path[PATH_MAX];
+    snprintf(full_path, sizeof(full_path), "%s/%s", dir, safe_name);
+    FILE *fp = fopen(full_path, "wb");
+    if (!fp) {
+        const char *err = "{\"ok\":false,\"error\":\"Cannot open output file\"}";
+        anyhttp_send_json(conn, 500, err, strlen(err), kCors);
+        return;
+    }
+
+    rec_stream_ctx_t ctx = { .fp = fp, .bytes = 0, .error = false };
+    int rc = anyhttp_stream_body(conn, rec_stream_chunk, &ctx);
+    fclose(fp);
+    if (rc != 0 || ctx.error) {
+        unlink(full_path);
+        const char *err = "{\"ok\":false,\"error\":\"Failed writing recording\"}";
+        anyhttp_send_json(conn, 500, err, strlen(err), kCors);
+        return;
+    }
+
+    tr_jb_t jb;
+    tr_jb_init(&jb, 384);
+    tr_jb_obj_begin(&jb);
+    tr_jb_kv_bool(&jb, "ok", true);
+    tr_jb_kv_str(&jb, "path", full_path);
+    tr_jb_kv_str(&jb, "dir", dir);
+    tr_jb_kv_uint(&jb, "bytes", (uint64_t)ctx.bytes);
+    tr_jb_obj_end(&jb);
+    size_t jlen = 0;
+    char *json = tr_jb_take(&jb, &jlen);
+    anyhttp_send_json(conn, 200, json, jlen, kCors);
+    free(json);
+}
+
+static void handle_recordings_open(tr_host_t *host, anyhttp_conn_t *conn) {
+    static const char kCors[] =
+        "Access-Control-Allow-Origin: *\r\n"
+        "Access-Control-Allow-Methods: POST, OPTIONS\r\n"
+        "Access-Control-Allow-Headers: Content-Type\r\n"
+        "Access-Control-Allow-Private-Network: true\r\n";
+    char dir[PATH_MAX];
+    resolve_recordings_dir(host, dir, sizeof(dir));
+    ensure_dir_recursive(dir);
+    pid_t pid = fork();
+    if (pid == 0) {
+        execlp("xdg-open", "xdg-open", dir, (char *)NULL);
+        _exit(127);
+    }
+    const char *ok = "{\"ok\":true}";
+    anyhttp_send_json(conn, 200, ok, strlen(ok), kCors);
+}
+
+static void handle_wan_control(tr_host_t *host, anyhttp_conn_t *conn, const anyhttp_req_t *req) {
+    if (!host->wan) {
+        anyhttp_send_error(conn, 503, "WAN client not available.", NULL, false);
+        return;
+    }
+    tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
+    bool enabled_val = false;
+    const bool *enabled_ptr = NULL;
+    const tr_jv_t *en_v = tr_jv_get(body, "enabled");
+    if (en_v) {
+        enabled_val = tr_jv_bool(en_v, true);
+        enabled_ptr = &enabled_val;
+    }
+    const tr_jv_t *url_v = tr_jv_get(body, "rendezvousUrl");
+    const char *url_ptr = url_v ? tr_jv_str(url_v, "") : NULL;
+    if (tr_jv_bool(tr_jv_get(body, "resetServer"), false)) {
+        url_ptr = "";
+    }
+    const tr_jv_t *pin_v = tr_jv_get(body, "accessPin");
+    const char *pin_ptr = pin_v ? tr_jv_str(pin_v, "") : NULL;
+    const tr_jv_t *pm_v = tr_jv_get(body, "pinMode");
+    const char *pm_ptr = pm_v ? tr_jv_str(pm_v, "") : NULL;
+    const tr_jv_t *dn_v = tr_jv_get(body, "displayName");
+    const char *dn_ptr = dn_v ? tr_jv_str(dn_v, "") : NULL;
+    const tr_jv_t *rd_v = tr_jv_get(body, "recordingsDir");
+    const char *rd_ptr = rd_v ? tr_jv_str(rd_v, "") : NULL;
+    bool regen = tr_jv_bool(tr_jv_get(body, "regenerateId"), false);
+
+    tr_wan_update(host->wan, enabled_ptr, url_ptr, pin_ptr, pm_ptr, dn_ptr, rd_ptr, regen);
+    tr_json_free(body);
+
+    tr_wan_status_t ws;
+    tr_wan_get_status(host->wan, &ws);
+    tr_jb_t jb;
+    tr_jb_init(&jb, 384);
+    tr_jb_obj_begin(&jb);
+    tr_jb_kv_bool(&jb, "enabled", ws.enabled);
+    tr_jb_kv_str(&jb, "state", ws.state);
+    tr_jb_kv_str(&jb, "deviceId", ws.device_id);
+    tr_jb_kv_str(&jb, "formattedId", ws.formatted_id);
+    tr_jb_kv_str(&jb, "accessPin", ws.access_pin);
+    tr_jb_kv_str(&jb, "pinMode", ws.pin_mode);
+    tr_jb_kv_bool(&jb, "isCustomServer", ws.is_custom_server);
+    tr_jb_kv_str(&jb, "portalUrl", ws.portal_url);
+    if (ws.display_name[0]) tr_jb_kv_str(&jb, "displayName", ws.display_name);
+    if (ws.recordings_dir[0]) tr_jb_kv_str(&jb, "recordingsDir", ws.recordings_dir);
+    if (ws.error[0]) tr_jb_kv_str(&jb, "error", ws.error);
+    tr_jb_obj_end(&jb);
+    size_t jlen = 0;
+    char *json = tr_jb_take(&jb, &jlen);
+    anyhttp_send_json(conn, 200, json, jlen, NULL);
+    free(json);
 }
 
 static void host_on_direct_request(anyhttp_conn_t *conn, const anyhttp_req_t *req, void *userdata);
@@ -306,6 +501,32 @@ static void host_handle_request(tr_host_t *host, anyhttp_conn_t *conn,
     }
 
     bool local = tr_host_is_local_request(host, req, is_direct_req);
+
+    /* Allow loopback browser CORS for local recording/screenshot saves */
+    if (!is_direct_req && is_loopback_ip(req->peer_ip) &&
+        anyhttp_header(req, "X-Forwarded-For") == NULL &&
+        (strcmp(req->path, "/api/recordings/save") == 0 ||
+         strcmp(req->path, "/api/recordings/open") == 0)) {
+        if (strcmp(req->method, "OPTIONS") == 0) {
+            static const char kPreflight[] =
+                "Access-Control-Allow-Origin: *\r\n"
+                "Access-Control-Allow-Methods: POST, OPTIONS\r\n"
+                "Access-Control-Allow-Headers: Content-Type, X-Filename\r\n"
+                "Access-Control-Allow-Private-Network: true\r\n"
+                "Access-Control-Max-Age: 86400\r\n";
+            anyhttp_send_bytes(conn, 204, "text/plain", "", 0, kPreflight);
+            return;
+        }
+        if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/recordings/save") == 0) {
+            handle_recordings_save(host, conn, req);
+            return;
+        }
+        if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/recordings/open") == 0) {
+            handle_recordings_open(host, conn);
+            return;
+        }
+    }
+
     char expected_origin[320];
     expected_origin[0] = '\0';
 
@@ -430,6 +651,26 @@ static void host_handle_request(tr_host_t *host, anyhttp_conn_t *conn,
             return;
         }
         handle_direct_control(host, conn, req);
+        return;
+    }
+
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/wan") == 0) {
+        if (!local || is_direct_req) {
+            anyhttp_send_error(conn, 403, "Local access required.", NULL, false);
+            return;
+        }
+        handle_wan_control(host, conn, req);
+        return;
+    }
+
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/quit") == 0) {
+        if (!local || is_direct_req) {
+            anyhttp_send_error(conn, 403, "Local access required.", NULL, false);
+            return;
+        }
+        atomic_store(&host->quit_requested, true);
+        const char *ok = "{\"ok\":true}";
+        anyhttp_send_json(conn, 200, ok, strlen(ok), NULL);
         return;
     }
 

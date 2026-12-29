@@ -38,6 +38,12 @@ struct HubState: Equatable {
     let wanAccessPin: String
     let wanNatStatus: String
     let wanError: String?
+    let wanCopied: Bool
+    let wanIsCustomServer: Bool
+    let wanCustomServerURL: String
+    let wanPortalURL: String
+    let wanDisplayName: String
+    let wanRecordingsDir: String
     let shareTab: HubViewModel.ShareTab
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
@@ -145,7 +151,7 @@ final class HubViewModel {
     var directCopied = false {
         didSet { if directCopied != oldValue { notifyChange() } }
     }
-    var wanEnabled = false {
+    var wanEnabled = true {
         didSet { if wanEnabled != oldValue { notifyChange() } }
     }
     var wanState = "disconnected" {
@@ -163,11 +169,29 @@ final class HubViewModel {
     var wanError: String? {
         didSet { if wanError != oldValue { notifyChange() } }
     }
+    var wanCopied = false {
+        didSet { if wanCopied != oldValue { notifyChange() } }
+    }
+    var wanIsCustomServer = false {
+        didSet { if wanIsCustomServer != oldValue { notifyChange() } }
+    }
+    var wanCustomServerURL = "" {
+        didSet { if wanCustomServerURL != oldValue { notifyChange() } }
+    }
+    var wanPortalURL = "" {
+        didSet { if wanPortalURL != oldValue { notifyChange() } }
+    }
+    var wanDisplayName = "" {
+        didSet { if wanDisplayName != oldValue { notifyChange() } }
+    }
+    var wanRecordingsDir = "" {
+        didSet { if wanRecordingsDir != oldValue { notifyChange() } }
+    }
     var shareTab: ShareTab = {
         switch UserDefaults.standard.string(forKey: "ShareTab") {
         case "direct": return .direct
-        case "wan": return .wan
-        default: return .tailscale
+        case "tailscale": return .tailscale
+        default: return .wan
         }
     }() {
         didSet {
@@ -187,6 +211,7 @@ final class HubViewModel {
     private var desiredDirectEnabled: Bool?
     private var copyResetTask: Task<Void, Never>?
     private var directCopyResetTask: Task<Void, Never>?
+    private var wanCopyResetTask: Task<Void, Never>?
     private var peerCopyResetTask: Task<Void, Never>?
     private var aiCopyResetTask: Task<Void, Never>?
 
@@ -222,6 +247,7 @@ final class HubViewModel {
     deinit {
         copyResetTask?.cancel()
         directCopyResetTask?.cancel()
+        wanCopyResetTask?.cancel()
         peerCopyResetTask?.cancel()
         aiCopyResetTask?.cancel()
         for task in wakeFeedbackTasks.values {
@@ -264,6 +290,12 @@ final class HubViewModel {
             wanAccessPin: wanAccessPin,
             wanNatStatus: wanNatStatus,
             wanError: wanError,
+            wanCopied: wanCopied,
+            wanIsCustomServer: wanIsCustomServer,
+            wanCustomServerURL: wanCustomServerURL,
+            wanPortalURL: wanPortalURL,
+            wanDisplayName: wanDisplayName,
+            wanRecordingsDir: wanRecordingsDir,
             shareTab: shareTab,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
@@ -291,7 +323,19 @@ final class HubViewModel {
 
     func refreshLocal() {
         performBatch {
-            deviceName = Host.current().localizedName ?? "Mac"
+            let wcfg = host.wan.config
+            deviceName = wcfg.effectiveDisplayName
+            wanEnabled = wcfg.enabled
+            wanState = host.wan.state
+            wanDeviceId = WanConfig.formatDeviceId(wcfg.deviceId)
+            wanAccessPin = wcfg.accessPin
+            wanNatStatus = host.wan.srflx
+            wanError = host.wan.lastError
+            wanIsCustomServer = wcfg.isCustomServer
+            wanCustomServerURL = wcfg.isCustomServer ? wcfg.customRendezvousURL : ""
+            wanPortalURL = wcfg.effectivePortalURL
+            wanDisplayName = wcfg.effectiveDisplayName
+            wanRecordingsDir = wcfg.effectiveRecordingsDir
             remoteURL = host.access?.url.absoluteString
             networkError = host.networkError
             displayError = host.displayError
@@ -476,6 +520,81 @@ final class HubViewModel {
             guard !Task.isCancelled, let self else { return }
             self.directCopied = false
         }
+    }
+
+    func setWanEnabled(_ enabled: Bool) {
+        host.wan.update(enabled: enabled)
+        refreshLocal()
+    }
+
+    func copyWanDeviceId() {
+        guard !wanDeviceId.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(wanDeviceId, forType: .string)
+        wanCopied = true
+        wanCopyResetTask?.cancel()
+        wanCopyResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.6))
+            guard !Task.isCancelled, let self else { return }
+            self.wanCopied = false
+        }
+    }
+
+    func regenerateWanDeviceId() {
+        host.wan.update(regenerateId: true)
+        refreshLocal()
+    }
+
+    func setWanAccessPin(_ pin: String) {
+        let trimmed = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        host.wan.update(accessPin: trimmed, pinMode: trimmed.isEmpty ? "custom" : "custom")
+        refreshLocal()
+    }
+
+    func setWanDisplayName(_ name: String) {
+        host.wan.update(displayName: name)
+        refreshLocal()
+    }
+
+    func setWanServerURL(_ url: String) {
+        host.wan.update(rendezvousURL: url)
+        refreshLocal()
+    }
+
+    func resetWanServerURL() {
+        host.wan.update(resetServer: true)
+        refreshLocal()
+    }
+
+    func openRecordingsFolder() {
+        let dirURL = URL(fileURLWithPath: host.wan.config.effectiveRecordingsDir, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dirURL)
+    }
+
+    func connectToWanDevice(_ rawInput: String) -> Bool {
+        let normalized = Self.convertLocalizedDigits(rawInput).filter(\.isNumber)
+        guard normalized.count == 9 else { return false }
+        let base = host.wan.config.effectivePortalURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(base)/?id=\(normalized)") else { return false }
+        NSWorkspace.shared.open(url)
+        return true
+    }
+
+    private static func convertLocalizedDigits(_ input: String) -> String {
+        var out = ""
+        out.reserveCapacity(input.count)
+        for scalar in input.unicodeScalars {
+            let v = scalar.value
+            if v >= 0x06F0 && v <= 0x06F9 {
+                out.append(Character(UnicodeScalar(0x30 + (v - 0x06F0))!))
+            } else if v >= 0x0660 && v <= 0x0669 {
+                out.append(Character(UnicodeScalar(0x30 + (v - 0x0660))!))
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
     }
 
     func copyPeerURL(_ peer: DesktopPeer) {

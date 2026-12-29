@@ -7,7 +7,7 @@
 ;   - Full silent auto-update support (/VERYSILENT)
 
 #define MyAppName "AnyMoon"
-#define MyAppVersion "2.0.44"
+#define MyAppVersion "2.0.45"
 #define MyAppPublisher "Mahdiyar Shabpiray (AnyMoon)"
 #define MyAppURL "https://github.com/mahdiarsh/anymoon"
 #define MyAppExeName "AnyMoon.exe"

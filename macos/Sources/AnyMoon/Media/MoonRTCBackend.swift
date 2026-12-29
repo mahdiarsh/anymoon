@@ -490,6 +490,24 @@ final class MoonRTCSession: MediaTransportSession {
             moonrtc_set_bitrate_limits(rtc, 300_000, UInt32(capBps))
         }
 
+        var discoveredSrflx: String?
+        if !options.stunServers.isEmpty {
+            for stun in options.stunServers {
+                var ipBuf = [CChar](repeating: 0, count: 64)
+                var srflxPort: UInt16 = 0
+                let stunRC = stun.host.withCString { hostPtr in
+                    moonrtc_gather_srflx(rtc, hostPtr, stun.port, 1200, &ipBuf, ipBuf.count, &srflxPort)
+                }
+                if stunRC == 0, srflxPort > 0 {
+                    let ipStr = String(cString: ipBuf)
+                    if !ipStr.isEmpty {
+                        discoveredSrflx = "\(ipStr):\(srflxPort)"
+                        break
+                    }
+                }
+            }
+        }
+
         let (rc, answerSDP) = Self.callOfferAPI(offerSDP: options.sdp, hostIPs: options.hostIPs) { offerPtr, ips, count, buf, cap in
             moonrtc_handle_offer(rtc, offerPtr, ips, count, buf, cap)
         }
@@ -558,7 +576,13 @@ final class MoonRTCSession: MediaTransportSession {
             onConnected?()
         }
 
-        return MediaTransportAnswerResult(sdp: answerSDP, captureLimits: limits)
+        return MediaTransportAnswerResult(sdp: answerSDP, captureLimits: limits, srflx: discoveredSrflx)
+    }
+
+    @MainActor
+    func addRemoteCandidate(_ candidateSDP: String) -> Bool {
+        guard !closed, let rtc, !candidateSDP.isEmpty else { return false }
+        return candidateSDP.withCString { moonrtc_add_remote_candidate_sdp(rtc, $0) == 0 }
     }
 
     @MainActor

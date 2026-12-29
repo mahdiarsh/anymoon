@@ -201,16 +201,57 @@ static bool parse_share_tab_from_doc(const tr_jv_t *root) {
     return (tab && strcmp(tab, "direct") == 0);
 }
 
+static void parse_wan_from_doc(const tr_jv_t *root, tr_wan_settings_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->enabled = true;
+    snprintf(out->pin_mode, sizeof(out->pin_mode), "keep");
+    const char *user = getenv("USER");
+    if (user && user[0]) snprintf(out->display_name, sizeof(out->display_name), "%s", user);
+    const char *home = getenv("HOME");
+    if (home && home[0]) snprintf(out->recordings_dir, sizeof(out->recordings_dir), "%s/Documents/AnyMoon Recorder", home);
+    if (!root) return;
+
+    const tr_jv_t *w = tr_jv_get(root, "wan");
+    if (!tr_jv_is_obj(w)) return;
+    out->enabled = tr_jv_bool(tr_jv_get(w, "enabled"), true);
+    const char *s = NULL;
+    if ((s = tr_jv_str(tr_jv_get(w, "rendezvousUrl"), NULL)) && s[0])
+        snprintf(out->rendezvous_url, sizeof(out->rendezvous_url), "%s", s);
+    if ((s = tr_jv_str(tr_jv_get(w, "deviceId"), NULL)) && s[0])
+        snprintf(out->device_id, sizeof(out->device_id), "%s", s);
+    if ((s = tr_jv_str(tr_jv_get(w, "deviceSecret"), NULL)) && s[0])
+        snprintf(out->device_secret, sizeof(out->device_secret), "%s", s);
+    if ((s = tr_jv_str(tr_jv_get(w, "accessPin"), NULL)) != NULL)
+        snprintf(out->access_pin, sizeof(out->access_pin), "%s", s);
+    if ((s = tr_jv_str(tr_jv_get(w, "pinMode"), NULL)) && s[0])
+        snprintf(out->pin_mode, sizeof(out->pin_mode), "%s", s);
+    if ((s = tr_jv_str(tr_jv_get(w, "displayName"), NULL)) && s[0])
+        snprintf(out->display_name, sizeof(out->display_name), "%s", s);
+    if ((s = tr_jv_str(tr_jv_get(w, "recordingsDir"), NULL)) && s[0])
+        snprintf(out->recordings_dir, sizeof(out->recordings_dir), "%s", s);
+}
+
 static bool write_settings_state_locked(const char *path,
                                         const tr_direct_settings_t *dn,
+                                        const tr_wan_settings_t *wan,
                                         bool share_tab_direct) {
     tr_jb_t jb;
-    tr_jb_init(&jb, 256);
+    tr_jb_init(&jb, 512);
     tr_jb_obj_begin(&jb);
     tr_jb_kv_obj_begin(&jb, "directNetwork");
     tr_jb_kv_bool(&jb, "enabled", dn->enabled);
     tr_jb_kv_uint(&jb, "port", dn->port ? dn->port : TR_DIRECT_DEFAULT_PORT);
     tr_jb_kv_str(&jb, "token", dn->token);
+    tr_jb_obj_end(&jb);
+    tr_jb_kv_obj_begin(&jb, "wan");
+    tr_jb_kv_bool(&jb, "enabled", wan->enabled);
+    tr_jb_kv_str(&jb, "rendezvousUrl", wan->rendezvous_url);
+    tr_jb_kv_str(&jb, "deviceId", wan->device_id);
+    tr_jb_kv_str(&jb, "deviceSecret", wan->device_secret);
+    tr_jb_kv_str(&jb, "accessPin", wan->access_pin);
+    tr_jb_kv_str(&jb, "pinMode", wan->pin_mode[0] ? wan->pin_mode : "keep");
+    tr_jb_kv_str(&jb, "displayName", wan->display_name);
+    tr_jb_kv_str(&jb, "recordingsDir", wan->recordings_dir);
     tr_jb_obj_end(&jb);
     tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
     tr_jb_obj_end(&jb);
@@ -237,9 +278,34 @@ bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {
     int lock_fd = tr_settings_lock_acquire(path);
     if (lock_fd < 0) return false;
     tr_jv_t *root = read_settings_doc();
+    tr_wan_settings_t wan;
+    parse_wan_from_doc(root, &wan);
     bool share_tab_direct = parse_share_tab_from_doc(root);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, cfg, share_tab_direct);
+    bool ok = write_settings_state_locked(path, cfg, &wan, share_tab_direct);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
+void tr_settings_load_wan(tr_wan_settings_t *out) {
+    if (!out) return;
+    tr_jv_t *root = read_settings_doc();
+    parse_wan_from_doc(root, out);
+    tr_json_free(root);
+}
+
+bool tr_settings_save_wan(const tr_wan_settings_t *cfg) {
+    if (!cfg) return false;
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_direct_settings_t dn;
+    parse_direct_from_doc(root, &dn);
+    bool share_tab_direct = parse_share_tab_from_doc(root);
+    tr_json_free(root);
+    bool ok = write_settings_state_locked(path, &dn, cfg, share_tab_direct);
     tr_settings_lock_release(lock_fd);
     return ok;
 }
@@ -258,9 +324,11 @@ bool tr_settings_save_share_tab_is_direct(bool is_direct) {
     if (lock_fd < 0) return false;
     tr_jv_t *root = read_settings_doc();
     tr_direct_settings_t dn;
+    tr_wan_settings_t wan;
     parse_direct_from_doc(root, &dn);
+    parse_wan_from_doc(root, &wan);
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, &dn, is_direct);
+    bool ok = write_settings_state_locked(path, &dn, &wan, is_direct);
     tr_settings_lock_release(lock_fd);
     return ok;
 }

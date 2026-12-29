@@ -410,8 +410,10 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     pthread_cond_init(&host->reaper_cv, &cv_attr);
     pthread_condattr_destroy(&cv_attr);
     tr_sleep_inhibit_init(&host->sleep_inhibit);
+    atomic_init(&host->quit_requested, false);
     host->transfer = tr_transfer_create();
     host->input = tr_input_create();
+    host->wan = tr_wan_create(host);
     tr_omarchy_read_theme(&host->omarchy);
     return host;
 }
@@ -483,6 +485,10 @@ int tr_host_start(tr_host_t *host) {
         host->reaper_started = true;
     }
 
+    if (host->wan) {
+        tr_wan_start(host->wan);
+    }
+
     char note[384];
     snprintf(note, sizeof(note), "Listening at %s", host->url);
     tr_omarchy_notify("AnyMoon ready", note);
@@ -494,6 +500,9 @@ void tr_host_stop(tr_host_t *host) {
     pthread_mutex_lock(&host->mu);
     host->stopping = true;
     pthread_mutex_unlock(&host->mu);
+    if (host->wan) {
+        tr_wan_stop(host->wan);
+    }
     if (host->reaper_started) {
         pthread_mutex_lock(&host->reaper_mu);
         host->reaper_stop = true;
@@ -545,6 +554,10 @@ void tr_host_stop(tr_host_t *host) {
 void tr_host_destroy(tr_host_t *host) {
     if (!host) return;
     tr_host_stop(host);
+    if (host->wan) {
+        tr_wan_destroy(host->wan);
+        host->wan = NULL;
+    }
     if (host->input) tr_input_destroy(host->input);
     if (host->transfer) tr_transfer_destroy(host->transfer);
     pthread_cond_destroy(&host->reaper_cv);
@@ -565,4 +578,8 @@ const char *tr_host_url(const tr_host_t *host) {
 
 const char *tr_host_direct_token(const tr_host_t *host) {
     return host ? host->direct_token : "";
+}
+
+bool tr_host_quit_requested(const tr_host_t *host) {
+    return host ? atomic_load(&host->quit_requested) : false;
 }

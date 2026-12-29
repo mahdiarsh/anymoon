@@ -565,6 +565,23 @@ int startService() {
     return waitForServiceRunning(svc, 10000, nullptr) ? 0 : 4;
 }
 
+bool stopServiceIfRunning() {
+    ScHandle scm{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)};
+    if (!scm) return false;
+    ScHandle svc{OpenServiceW(scm, kServiceName, SERVICE_STOP | SERVICE_QUERY_STATUS)};
+    if (!svc) return false;
+    SERVICE_STATUS_PROCESS ssp{};
+    if (!queryServiceStatus(svc, ssp)) return false;
+    if (ssp.dwCurrentState == SERVICE_STOPPED) return true;
+    SERVICE_STATUS st{};
+    if (!ControlService(svc, SERVICE_CONTROL_STOP, &st)) {
+        DWORD err = GetLastError();
+        if (err == ERROR_SERVICE_NOT_ACTIVE) return true;
+        return false;
+    }
+    return true;
+}
+
 int requestStartService() {
     auto exe = selfExePath();
     if (!fs::exists(exe)) return 1;

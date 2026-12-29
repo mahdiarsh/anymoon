@@ -33,6 +33,7 @@ final class HubViewController: NSViewController {
     let shareCard = HubTheme.makeCard(cornerRadius: 14, hasShadow: true)
     let tailscaleCard = TailscaleShareCard()
     let directCard = DirectShareCard()
+    let wanCard = WanShareCard()
 
     // Devices section
     private let devicesTitleLabel = HubTheme.makeLabel("", size: 12, weight: .semibold, color: .secondaryLabelColor)
@@ -153,7 +154,7 @@ final class HubViewController: NSViewController {
 
         // Share section
         permissionsBanner = PermissionsBanner { [weak self] kind in self?.model.requestPermission(kind) }
-        let shareCardContent = HubTheme.makeStack([tailscaleCard.view, directCard.view], orientation: .vertical, alignment: .width, spacing: 0)
+        let shareCardContent = HubTheme.makeStack([tailscaleCard.view, directCard.view, wanCard.view], orientation: .vertical, alignment: .width, spacing: 0)
         shareCard.addSubview(shareCardContent)
         shareCardContent.pinEdges(to: shareCard, inset: 16)
 
@@ -246,6 +247,16 @@ final class HubViewController: NSViewController {
             return await self.model.setDirectPort(port)
         }
 
+        wanCard.onToggleEnabled = { [weak self] in self?.model.setWanEnabled($0) }
+        wanCard.onCopyDeviceId = { [weak self] in self?.model.copyWanDeviceId() }
+        wanCard.onRegenerateId = { [weak self] in self?.model.regenerateWanDeviceId() }
+        wanCard.onConnectRemote = { [weak self] in self?.model.connectToWanDevice($0) ?? false }
+        wanCard.onSaveDisplayName = { [weak self] in self?.model.setWanDisplayName($0) }
+        wanCard.onSavePin = { [weak self] in self?.model.setWanAccessPin($0) }
+        wanCard.onSaveServer = { [weak self] in self?.model.setWanServerURL($0) }
+        wanCard.onResetServer = { [weak self] in self?.model.resetWanServerURL() }
+        wanCard.onOpenRecordings = { [weak self] in self?.model.openRecordingsFolder() }
+
         model.onChange = { [weak self] state in self?.render(state) }
 
         let langObs = NotificationCenter.default.addObserver(forName: AppLanguage.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -301,12 +312,17 @@ final class HubViewController: NSViewController {
             permissionsBanner.update(state: state, lang: lang)
         } else {
             let showTailscale = state.shareTab == .tailscale
+            let showDirect = state.shareTab == .direct
+            let showWan = state.shareTab == .wan
             tailscaleCard.view.isHidden = !showTailscale
-            directCard.view.isHidden = showTailscale
+            directCard.view.isHidden = !showDirect
+            wanCard.view.isHidden = !showWan
             if showTailscale {
                 tailscaleCard.update(state: state, lang: lang)
-            } else {
+            } else if showDirect {
                 directCard.update(state: state, lang: lang)
+            } else {
+                wanCard.update(state: state, lang: lang)
             }
         }
 

@@ -30,6 +30,7 @@ ServiceChildExit lastServiceChildExit();
 int installService();
 int uninstallService();
 int startService();
+bool stopServiceIfRunning();
 int requestStartService();
 ServiceStartResult ensureServiceRunning(bool allowElevation, const std::atomic_bool* cancel = nullptr);
 int runService();

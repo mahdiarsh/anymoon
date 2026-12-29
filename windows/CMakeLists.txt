@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-set(ANYMOON_DEFAULT_VERSION "2.0.44")
+set(ANYMOON_DEFAULT_VERSION "2.0.45")
 if(NOT DEFINED ENV{CI})
   set(ANYMOON_VERSION "${ANYMOON_DEFAULT_VERSION}" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)" FORCE)
 else()

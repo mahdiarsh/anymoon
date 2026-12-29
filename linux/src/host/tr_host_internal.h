@@ -10,6 +10,7 @@
 #include "tr_json.h"
 #include "tr_omarchy.h"
 #include "tr_tailscale.h"
+#include "tr_wan_client.h"
 #include "transfer/tr_transfer.h"
 #include "moonrtc.h"
 
@@ -99,9 +100,11 @@ struct tr_host {
     char direct_error[192];
     tr_transfer_t *transfer;
     tr_input_t *input;
+    tr_wan_client_t *wan;
     tr_ts_status_t ts;
     tr_omarchy_theme_t omarchy;
     tr_sleep_inhibit_t sleep_inhibit;
+    atomic_bool quit_requested;
 
     pthread_mutex_t mu;
     pthread_mutex_t direct_ctrl_mu;

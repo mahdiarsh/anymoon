@@ -252,6 +252,63 @@ final class MediaEngine {
         }
     }
 
+    func answerWAN(
+        sdp: String,
+        displayID: CGDirectDisplayID,
+        fps: Int,
+        maxBitrateMbps: Int? = nil,
+        showCursor: Bool = true,
+        audio: Bool = true,
+        hostIPs: [String],
+        stunServers: [(host: String, port: UInt16)]
+    ) async throws -> (sessionID: String, sdp: String, srflx: String?) {
+        let id = UUID().uuidString
+        let transport = try backend.makeSession()
+        let capture = MediaCapture(transport: transport)
+        let session = ActiveSession(
+            transport: transport,
+            capture: capture,
+            displayID: displayID,
+            viewer: nil,
+            direct: true
+        )
+        session.didFinish = { [weak self] in Task { @MainActor in self?.close(sessionID: id) } }
+        session.didCaptureStop = { [weak self] in self?.scheduleCaptureRestart() }
+        session.didStart = { [weak self] in self?.lastSessionError = nil }
+        session.didFail = { [weak self] error in self?.lastSessionError = error.localizedDescription }
+        session.wireCallbacks()
+
+        sessions[id] = session
+        updateActivity()
+        do {
+            let options = MediaTransportOfferOptions(
+                sdp: sdp,
+                fps: fps,
+                maxBitrateMbps: maxBitrateMbps,
+                codec: "H264",
+                preferredCodec: "H264",
+                hevcLevel: nil,
+                audio: audio,
+                hostIPs: hostIPs.isEmpty ? ["127.0.0.1"] : hostIPs,
+                direct: true,
+                stunServers: stunServers
+            )
+            let result = try await transport.negotiateOffer(options) { limits in
+                session.startPreparing(displayID: displayID, fps: fps, limits: limits, maxSize: nil, showCursor: showCursor)
+            }
+            guard sessions[id] != nil else { throw MediaError("Session closed.") }
+            return (id, result.sdp, result.srflx)
+        } catch {
+            close(sessionID: id)
+            throw error
+        }
+    }
+
+    func addRemoteCandidate(sessionID: String, candidate: String) {
+        guard let session = sessions[sessionID] else { return }
+        _ = session.transport.addRemoteCandidate(candidate)
+    }
+
     func updateStream(sessionID: String, maxBitrateMbps: Int?, updateBitrate: Bool, fps: Int?, showCursor: Bool? = nil) async throws -> Bool {
         guard let session = sessions[sessionID] else { return false }
         if fps != nil || showCursor != nil {

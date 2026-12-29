@@ -287,6 +287,23 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
         34.0, 32.0
     };
 
+    /* WAN Direct P2P Share Card controls */
+    l->wan_toggle = (tr_rect_t){
+        l->share_card.x + l->share_card.w - pad - 38.0,
+        l->share_card.y + 24.0,
+        38.0, 22.0
+    };
+    l->wan_copy_id = (tr_rect_t){
+        l->share_card.x + pad,
+        l->share_card.y + 122.0,
+        126.0, 32.0
+    };
+    l->wan_regen_id = (tr_rect_t){
+        l->wan_copy_id.x + l->wan_copy_id.w + 8.0,
+        l->wan_copy_id.y,
+        34.0, 32.0
+    };
+
     /* 3. Footer Bar (bottom 44px) */
     l->footer = (tr_rect_t){ 0.0, (double)h - (double)TR_FOOTER_H, (double)w, (double)TR_FOOTER_H };
 
@@ -386,6 +403,21 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         if (st->qr_valid && rect_contains(l->qr_badge, x, y)) {
             h.kind = TR_HIT_QR_BADGE;
             return h;
+        }
+    } else if (st->share_tab == TR_TAB_WAN) {
+        if (rect_contains(l->wan_toggle, x, y)) {
+            h.kind = TR_HIT_WAN_TOGGLE;
+            return h;
+        }
+        if (st->wan_enabled) {
+            if (rect_contains(l->wan_copy_id, x, y)) {
+                h.kind = TR_HIT_WAN_COPY_ID;
+                return h;
+            }
+            if (rect_contains(l->wan_regen_id, x, y)) {
+                h.kind = TR_HIT_WAN_REGEN_ID;
+                return h;
+            }
         }
     } else {
         if (rect_contains(l->direct_toggle, x, y)) {

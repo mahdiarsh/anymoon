@@ -6,6 +6,7 @@ enum {
     TR_CLIP_OP_PEER_URL = 3,
     TR_CLIP_OP_AI_COPY = 4,
     TR_CLIP_OP_AI_TERM = 5,
+    TR_CLIP_OP_WAN_ID = 6,
     TR_CLIP_TIMEOUT_MS = 2000,
 };
 
@@ -104,6 +105,9 @@ static void panel_apply_clip_result(tr_wl_panel_t *p, int kind, uint32_t gen,
         p->dirty = true;
     } else if (kind == TR_CLIP_OP_DIRECT_URL) {
         p->state.direct_copied_until_ms = now + 1600;
+        p->dirty = true;
+    } else if (kind == TR_CLIP_OP_WAN_ID) {
+        p->state.wan_copied_until_ms = now + 1600;
         p->dirty = true;
     } else if (kind == TR_CLIP_OP_PEER_URL) {
         if (peer_id && peer_id[0]) {
@@ -393,6 +397,48 @@ static void action_rotate_direct_token(tr_wl_panel_t *p) {
     tr_panel_show_toast(p, "Direct Network token rotated", 1600);
 }
 
+static void action_toggle_wan(tr_wl_panel_t *p) {
+    if (!p->state.host_running || p->state.host_port == 0) {
+        tr_panel_show_toast(p, "Start AnyMoon host to configure WAN", 2200);
+        return;
+    }
+    bool next = !p->state.wan_enabled;
+    const char *payload = next ? "{\"enabled\":true}" : "{\"enabled\":false}";
+    char err[128] = {0};
+    if (!tr_panel_post_local_wan(p->state.host_port, payload, &p->state, err, sizeof(err))) {
+        tr_panel_show_toast(p, err[0] ? err : "Failed to update WAN setting", 2200);
+        return;
+    }
+    tr_panel_relayout(p);
+}
+
+static void action_copy_wan_id(tr_wl_panel_t *p) {
+    if (!p->state.wan_device_id[0]) {
+        tr_panel_show_toast(p, "Waiting for Device ID...", 1800);
+        return;
+    }
+    pid_t pid = tr_omarchy_copy_text_spawn(p->state.wan_device_id);
+    if (pid > 0) {
+        panel_track_clip_copy(p, pid, TR_CLIP_OP_WAN_ID, 0, NULL);
+    } else {
+        tr_panel_show_toast(p, "Install wl-clipboard to copy", 2200);
+    }
+}
+
+static void action_regen_wan_id(tr_wl_panel_t *p) {
+    if (!p->state.host_running || p->state.host_port == 0) {
+        tr_panel_show_toast(p, "AnyMoon host is not running", 2000);
+        return;
+    }
+    char err[128] = {0};
+    if (!tr_panel_post_local_wan(p->state.host_port, "{\"regenerateId\":true}", &p->state, err, sizeof(err))) {
+        tr_panel_show_toast(p, err[0] ? err : "Failed to regenerate Device ID", 2200);
+        return;
+    }
+    tr_panel_show_toast(p, "Requesting new Device ID...", 1800);
+    p->dirty = true;
+}
+
 static void action_toggle_launch_at_login(tr_wl_panel_t *p) {
     bool next = !p->state.launch_at_login;
     if (tr_panel_autostart_set_enabled(next)) {
@@ -438,6 +484,22 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
             if (p->cfg.fuzz_steps == 0) (void)tr_settings_save_share_tab_is_direct(true);
             tr_panel_relayout(p);
         }
+        break;
+    case TR_HIT_TAB_WAN:
+        if (p->state.share_tab != TR_TAB_WAN) {
+            p->state.share_tab = TR_TAB_WAN;
+            if (p->cfg.fuzz_steps == 0) (void)tr_settings_save_share_tab_is_direct(false);
+            tr_panel_relayout(p);
+        }
+        break;
+    case TR_HIT_WAN_TOGGLE:
+        action_toggle_wan(p);
+        break;
+    case TR_HIT_WAN_COPY_ID:
+        action_copy_wan_id(p);
+        break;
+    case TR_HIT_WAN_REGEN_ID:
+        action_regen_wan_id(p);
         break;
     case TR_HIT_COPY_BTN:
     case TR_HIT_QR_BADGE:

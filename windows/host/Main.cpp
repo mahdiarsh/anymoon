@@ -241,6 +241,26 @@ void panel(const wchar_t* params) {
     ShellExecuteW(nullptr, L"open", app.c_str(), fullParams.c_str(), nullptr, SW_SHOWNORMAL);
 }
 
+void requestHostQuit() {
+    using HttpHandle = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
+    HttpHandle http(WinHttpOpen(L"AnyMoon", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
+                    WinHttpCloseHandle);
+    if (!http) return;
+    WinHttpSetTimeouts(http.get(), 400, 400, 400, 800);
+    const INTERNET_PORT port = trayApiPort();
+    HttpHandle conn(WinHttpConnect(http.get(), L"127.0.0.1", port, 0), WinHttpCloseHandle);
+    if (!conn) return;
+    HttpHandle req(WinHttpOpenRequest(conn.get(), L"POST", L"/api/quit", nullptr,
+                                      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0),
+                   WinHttpCloseHandle);
+    if (!req) return;
+    const std::wstring headers = L"Origin: http://127.0.0.1:" + std::to_wstring(port) + L"\r\nContent-Type: application/json\r\n";
+    if (WinHttpSendRequest(req.get(), headers.c_str(), DWORD(-1),
+                           const_cast<char*>(""), 0, 0, 0)) {
+        WinHttpReceiveResponse(req.get(), nullptr);
+    }
+}
+
 void closeOpenPanelWindows() {
     EnumWindows([](HWND hwnd, LPARAM) -> BOOL {
         wchar_t cls[64]{};
@@ -296,6 +316,7 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         if (choice == 3) panel(L"--check-updates");
         if (choice == 2) {
             closeOpenPanelWindows();
+            requestHostQuit();
             if (IsWindow(window)) DestroyWindow(window);
         }
         return 0;

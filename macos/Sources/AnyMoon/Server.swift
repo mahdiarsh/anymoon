@@ -101,6 +101,7 @@ actor HostHTTPServer {
     private let handler: Handler
     private let createUpload: UploadCreator
     private let downloadLookup: DownloadLookup
+    private let recordingsDirProvider: (@Sendable () async -> String)?
     private let appleTouchIconProvider: (@Sendable () -> Data?)?
     private var remoteOrigin: String?
 
@@ -147,6 +148,7 @@ actor HostHTTPServer {
         handler: @escaping Handler,
         createUpload: @escaping UploadCreator,
         downloadLookup: @escaping DownloadLookup,
+        recordingsDirProvider: (@Sendable () async -> String)? = nil,
         appleTouchIconProvider: (@Sendable () -> Data?)? = nil,
         pacer: HTTPTransferPacer = .shared
     ) {
@@ -156,6 +158,7 @@ actor HostHTTPServer {
         self.handler = handler
         self.createUpload = createUpload
         self.downloadLookup = downloadLookup
+        self.recordingsDirProvider = recordingsDirProvider
         self.appleTouchIconProvider = appleTouchIconProvider
     }
 
@@ -557,7 +560,102 @@ actor HostHTTPServer {
         return inlined.data(using: .utf8)!
     }
 
+    private static let recordingsCORSHeaders: [String: String] = [
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "POST, OPTIONS",
+        "access-control-allow-headers": "Content-Type, X-Filename",
+        "access-control-allow-private-network": "true"
+    ]
+
+    private nonisolated func handleRecordingSave(_ request: HTTPRequest) async -> HostResponse {
+        let rawName = request.query["filename"] ?? request.headers["x-filename"] ?? "AnyMoon-Recording.webm"
+        let cleaned = rawName.map { ch -> Character in
+            if ch == "/" || ch == "\\" || ch == ":" || ch == "*" || ch == "?" || ch == "\"" || ch == "<" || ch == ">" || ch == "|" || !ch.isASCII {
+                return "_"
+            }
+            return ch
+        }
+        var safeName = String(cleaned)
+        if safeName.isEmpty || safeName.hasPrefix(".") {
+            safeName = "AnyMoon-Recording.webm"
+        }
+
+        let dirPath: String
+        if let provider = recordingsDirProvider {
+            dirPath = await provider()
+        } else {
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents")
+            dirPath = docs.appendingPathComponent("AnyMoon Recorder").path
+        }
+        let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+        let targetURL = dirURL.appendingPathComponent(safeName)
+
+        do {
+            try await HTTPFileIO.run {
+                try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                _ = FileManager.default.createFile(atPath: targetURL.path, contents: nil)
+            }
+            let fileHandle = try await HTTPFileIO.run { try FileHandle(forWritingTo: targetURL) }
+            var totalBytes: Int64 = 0
+            do {
+                while let chunk = try await request.nextBodyChunk() {
+                    guard totalBytes + Int64(chunk.count) <= 2_147_483_648 else {
+                        throw PlatformError("Recording exceeds 2 GB limit.", status: 413)
+                    }
+                    try await HTTPFileIO.run { try fileHandle.write(contentsOf: chunk) }
+                    totalBytes += Int64(chunk.count)
+                }
+                try await HTTPFileIO.run { try fileHandle.close() }
+            } catch {
+                try? await HTTPFileIO.run {
+                    try? fileHandle.close()
+                    try FileManager.default.removeItem(at: targetURL)
+                }
+                throw error
+            }
+            return try .json([
+                "ok": true,
+                "path": targetURL.path,
+                "dir": dirPath,
+                "bytes": totalBytes
+            ], status: 200, extraHeaders: Self.recordingsCORSHeaders)
+        } catch {
+            return (try? .json(["ok": false, "error": error.localizedDescription], status: 500, extraHeaders: Self.recordingsCORSHeaders))
+                ?? .error(error.localizedDescription, status: 500)
+        }
+    }
+
     private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+        if local && !direct && (request.path == "/api/recordings/save" || request.path == "/api/recordings/open") {
+            if request.method == "OPTIONS" {
+                var h = Self.recordingsCORSHeaders
+                h["access-control-max-age"] = "86400"
+                return HostResponse(status: 204, headers: h)
+            }
+            if request.method == "POST" && request.path == "/api/recordings/save" {
+                return await handleRecordingSave(request)
+            }
+            if request.method == "POST" && request.path == "/api/recordings/open" {
+                let input = HostRequest(
+                    method: request.method,
+                    path: request.path,
+                    body: Data(),
+                    local: true,
+                    direct: false,
+                    directToken: nil,
+                    clientIP: clientIP,
+                    hostHeader: hostHeader,
+                    query: request.query
+                )
+                if let resp = try? await handler(input) {
+                    var merged = resp.headers
+                    for (k, v) in Self.recordingsCORSHeaders { merged[k] = v }
+                    return HostResponse(status: resp.status, headers: merged, body: resp.body)
+                }
+                return HostResponse(status: 500, headers: Self.recordingsCORSHeaders)
+            }
+        }
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from AnyMoon.", status: 403)

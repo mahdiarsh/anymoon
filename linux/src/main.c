@@ -386,6 +386,20 @@ static int cmd_status(int argc, char **argv) {
     const char *url = tr_jv_str(tr_jv_get(root, "url"), "");
     printf("URL:        %s\n", url[0] ? url : "(unavailable)");
 
+    const tr_jv_t *wan = tr_jv_get(root, "wan");
+    if (tr_jv_is_obj(wan)) {
+        bool wan_en = tr_jv_bool(tr_jv_get(wan, "enabled"), false);
+        const char *wstate = tr_jv_str(tr_jv_get(wan, "state"), "disconnected");
+        const char *wfid = tr_jv_str(tr_jv_get(wan, "formattedId"), "");
+        const char *wpin = tr_jv_str(tr_jv_get(wan, "accessPin"), "");
+        if (wan_en) {
+            printf("WAN:        %s (ID: %s, PIN: %s)\n",
+                   wstate, wfid[0] ? wfid : "allocating...", wpin[0] ? wpin : "none");
+        } else {
+            printf("WAN:        disabled\n");
+        }
+    }
+
     const tr_jv_t *direct = tr_jv_get(root, "direct");
     bool direct_enabled = tr_jv_bool(tr_jv_get(direct, "enabled"), false);
     int64_t direct_port = tr_jv_i64(tr_jv_get(direct, "port"), 7444);
@@ -607,7 +621,7 @@ static int cmd_up(int argc, char **argv) {
     fflush(stdout);
 
     struct timespec ts = { .tv_sec = 0, .tv_nsec = 200000000L };
-    while (!g_stop) {
+    while (!g_stop && !tr_host_quit_requested(host)) {
         nanosleep(&ts, NULL);
     }
 

@@ -15,6 +15,7 @@ struct MediaTransportOfferOptions {
     let audio: Bool
     let hostIPs: [String]
     let direct: Bool
+    let stunServers: [(host: String, port: UInt16)]
     let traceEventLogPath: String?
     let fixedBenchmarkBitrateBps: Int?
 
@@ -28,6 +29,7 @@ struct MediaTransportOfferOptions {
         audio: Bool = false,
         hostIPs: [String],
         direct: Bool = false,
+        stunServers: [(host: String, port: UInt16)] = [],
         traceEventLogPath: String? = nil,
         fixedBenchmarkBitrateBps: Int? = nil
     ) {
@@ -40,6 +42,7 @@ struct MediaTransportOfferOptions {
         self.audio = audio
         self.hostIPs = hostIPs
         self.direct = direct
+        self.stunServers = stunServers
         self.traceEventLogPath = traceEventLogPath
         self.fixedBenchmarkBitrateBps = fixedBenchmarkBitrateBps
     }
@@ -48,6 +51,13 @@ struct MediaTransportOfferOptions {
 struct MediaTransportAnswerResult {
     let sdp: String
     let captureLimits: CaptureLimits
+    let srflx: String?
+
+    init(sdp: String, captureLimits: CaptureLimits, srflx: String? = nil) {
+        self.sdp = sdp
+        self.captureLimits = captureLimits
+        self.srflx = srflx
+    }
 }
 
 struct MediaTransportSessionSnapshot {
@@ -80,6 +90,7 @@ protocol MediaTransportSession: AnyObject {
     ) async throws -> MediaTransportAnswerResult
 
     @MainActor func renegotiateAudio(offerSDP: String) async throws -> String?
+    @MainActor func addRemoteCandidate(_ candidateSDP: String) -> Bool
     @MainActor func updateStream(maxBitrateMbps: Int?, updateBitrate: Bool, fps: Int?) -> Bool
     @MainActor @discardableResult func sendDataChannelText(_ text: String) -> Bool
     @MainActor func snapshot() async -> MediaTransportSessionSnapshot
@@ -99,6 +110,7 @@ protocol MediaTransportSession: AnyObject {
 
 extension MediaTransportSession {
     func setPostStopSettle(_ active: Bool) {}
+    @MainActor func addRemoteCandidate(_ candidateSDP: String) -> Bool { false }
 }
 
 protocol MediaTransportBackend: AnyObject {

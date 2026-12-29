@@ -638,3 +638,340 @@ final class DirectShareCard: NSObject {
         portPopover = popover
     }
 }
+
+// MARK: - WAN Settings Popover
+
+@MainActor
+final class WanSettingsPopoverController: NSViewController {
+    private let initialDisplayName: String
+    private let initialServerURL: String
+    private let initialPin: String
+    private let recordingsDir: String
+    private let onSaveDisplayName: (String) -> Void
+    private let onSavePin: (String) -> Void
+    private let onSaveServer: (String) -> Void
+    private let onResetServer: () -> Void
+    private let onOpenRecordings: () -> Void
+
+    private let displayNameField = NSTextField()
+    private let pinField = NSTextField()
+    private let serverField = NSTextField()
+    private let themeControl = NSSegmentedControl(labels: ["Light", "Dark", "System"], trackingMode: .selectOne, target: nil, action: nil)
+    private let feedbackLabel = HubTheme.makeLabel("", size: 11.5, color: .systemGreen, singleLine: false)
+
+    init(
+        displayName: String,
+        serverURL: String,
+        pin: String,
+        recordingsDir: String,
+        onSaveDisplayName: @escaping (String) -> Void,
+        onSavePin: @escaping (String) -> Void,
+        onSaveServer: @escaping (String) -> Void,
+        onResetServer: @escaping () -> Void,
+        onOpenRecordings: @escaping () -> Void
+    ) {
+        self.initialDisplayName = displayName
+        self.initialServerURL = serverURL
+        self.initialPin = pin
+        self.recordingsDir = recordingsDir
+        self.onSaveDisplayName = onSaveDisplayName
+        self.onSavePin = onSavePin
+        self.onSaveServer = onSaveServer
+        self.onResetServer = onResetServer
+        self.onOpenRecordings = onOpenRecordings
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required convenience init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let nameTitle = HubTheme.makeLabel("Display Name (shown to remote viewers)", size: 11.5, weight: .semibold)
+        displayNameField.translatesAutoresizingMaskIntoConstraints = false
+        displayNameField.bezelStyle = .roundedBezel
+        displayNameField.stringValue = initialDisplayName
+        let saveNameBtn = ModernButton(variant: .primary, compact: true, title: "Save")
+        saveNameBtn.onClick = { [weak self] in
+            guard let self else { return }
+            let val = self.displayNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.onSaveDisplayName(val)
+            let shown = val.isEmpty ? NSUserName() : val
+            self.showFeedback("Saved display name: \(shown)")
+        }
+        let nameRow = HubTheme.makeStack([displayNameField, saveNameBtn], orientation: .horizontal, alignment: .centerY, spacing: 6)
+
+        let pinTitle = HubTheme.makeLabel("Access Password / PIN", size: 11.5, weight: .semibold)
+        pinField.translatesAutoresizingMaskIntoConstraints = false
+        pinField.bezelStyle = .roundedBezel
+        pinField.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        pinField.stringValue = initialPin
+        pinField.placeholderString = "4-digit PIN or custom password"
+        let savePinBtn = ModernButton(variant: .primary, compact: true, title: "Save")
+        savePinBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.onSavePin(self.pinField.stringValue)
+            self.showFeedback("Access password saved.")
+        }
+        let pinRow = HubTheme.makeStack([pinField, savePinBtn], orientation: .horizontal, alignment: .centerY, spacing: 6)
+
+        let serverTitle = HubTheme.makeLabel("Self-Hosted Server (optional — leave blank for default)", size: 11.5, weight: .semibold)
+        serverField.translatesAutoresizingMaskIntoConstraints = false
+        serverField.bezelStyle = .roundedBezel
+        serverField.stringValue = initialServerURL
+        serverField.placeholderString = "Using default server (hidden)"
+        let defaultServerBtn = ModernButton(variant: .secondary, compact: true, title: "Default")
+        defaultServerBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.serverField.stringValue = ""
+            self.onResetServer()
+            self.showFeedback("Server reset to built-in default.")
+        }
+        let saveServerBtn = ModernButton(variant: .primary, compact: true, title: "Save")
+        saveServerBtn.onClick = { [weak self] in
+            guard let self else { return }
+            let val = self.serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if val.isEmpty {
+                self.onResetServer()
+                self.showFeedback("Server reset to built-in default.")
+            } else {
+                self.onSaveServer(val)
+                self.showFeedback("Custom server URL saved.")
+            }
+        }
+        let serverBtnRow = HubTheme.makeStack([defaultServerBtn, saveServerBtn], orientation: .horizontal, alignment: .centerY, spacing: 6)
+
+        let recTitle = HubTheme.makeLabel("Recordings Folder", size: 11.5, weight: .semibold)
+        let recPathLbl = HubTheme.makeLabel(recordingsDir, size: 11, color: .secondaryLabelColor, singleLine: true)
+        let openRecBtn = ModernButton(variant: .secondary, compact: true, title: "Open Folder")
+        openRecBtn.onClick = { [weak self] in self?.onOpenRecordings() }
+        let recRow = HubTheme.makeStack([recPathLbl, openRecBtn], orientation: .horizontal, alignment: .centerY, spacing: 6)
+
+        let themeTitle = HubTheme.makeLabel("Appearance", size: 11.5, weight: .semibold)
+        themeControl.translatesAutoresizingMaskIntoConstraints = false
+        let curTheme = UserDefaults.standard.string(forKey: "AppTheme") ?? "light"
+        themeControl.selectedSegment = curTheme == "dark" ? 1 : (curTheme == "system" ? 2 : 0)
+        themeControl.target = self
+        themeControl.action = #selector(themeChanged(_:))
+
+        feedbackLabel.isHidden = true
+        feedbackLabel.preferredMaxLayoutWidth = 300
+
+        let stack = HubTheme.makeStack([
+            nameTitle, nameRow,
+            HubTheme.makeDivider(alpha: 0.35),
+            pinTitle, pinRow,
+            HubTheme.makeDivider(alpha: 0.35),
+            serverTitle, serverField, serverBtnRow,
+            HubTheme.makeDivider(alpha: 0.35),
+            recTitle, recRow,
+            HubTheme.makeDivider(alpha: 0.35),
+            themeTitle, themeControl,
+            feedbackLabel
+        ], orientation: .vertical, alignment: .width, spacing: 7)
+
+        container.addSubview(stack)
+        container.pinSize(width: 332)
+        stack.pinEdges(to: container, inset: 14)
+        self.view = container
+    }
+
+    private func showFeedback(_ msg: String) {
+        feedbackLabel.stringValue = msg
+        feedbackLabel.isHidden = false
+    }
+
+    @objc private func themeChanged(_ sender: NSSegmentedControl) {
+        let mode = sender.selectedSegment == 1 ? "dark" : (sender.selectedSegment == 2 ? "system" : "light")
+        UserDefaults.standard.set(mode, forKey: "AppTheme")
+        AppDelegate.applySavedAppearance()
+    }
+}
+
+// MARK: - WAN Direct P2P Share Card
+
+@MainActor
+final class WanShareCard: NSObject {
+    let view = NSView()
+    var onToggleEnabled: ((Bool) -> Void)?
+    var onCopyDeviceId: (() -> Void)?
+    var onRegenerateId: (() -> Void)?
+    var onConnectRemote: ((String) -> Bool)?
+    var onSaveDisplayName: ((String) -> Void)?
+    var onSavePin: ((String) -> Void)?
+    var onSaveServer: ((String) -> Void)?
+    var onResetServer: (() -> Void)?
+    var onOpenRecordings: (() -> Void)?
+
+    private let iconBadge = IconBadge(
+        size: 40,
+        cornerRadius: 11,
+        symbol: "globe",
+        symbolSize: 18,
+        symbolWeight: .medium,
+        tone: .accent
+    )
+    private let titleLabel = HubTheme.makeLabel("Your Device ID", size: 15, weight: .semibold)
+    private let subtitleLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
+    private let settingsButton = ModernButton(variant: .icon, compact: true, leadingSymbol: "gearshape")
+    private let enableSwitch = NSSwitch()
+
+    private let expandedStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 12)
+    private let deviceIdLabel = HubTheme.makeLabel("--- --- ---", size: 22, weight: .bold, monospaced: true)
+    private let pinBadge = ThemedView(style: .fill(.labelColor, alpha: 0.06))
+    private let pinLabel = HubTheme.makeLabel("", size: 12.5, weight: .semibold, monospaced: true)
+    private let copyIdButton = ModernButton(variant: .primary, compact: false)
+    private let regenButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
+
+    private let remoteTitleLabel = HubTheme.makeLabel("Connect to Remote PC", size: 12, weight: .semibold, color: .secondaryLabelColor)
+    private let remoteIdField = NSTextField()
+    private let connectButton = ModernButton(variant: .primary, compact: false, title: "Connect")
+    private let remoteErrorLabel = HubTheme.makeLabel("", size: 11.5, color: .systemOrange)
+
+    private var lastState: HubState?
+    private var settingsPopover: NSPopover?
+
+    override init() {
+        super.init()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let headerText = HubTheme.makeStack([titleLabel, subtitleLabel], orientation: .vertical, alignment: .leading, spacing: 2)
+        settingsButton.toolTip = "WAN & App Settings"
+        settingsButton.onClick = { [weak self] in self?.toggleSettingsPopover() }
+
+        enableSwitch.controlSize = .small
+        enableSwitch.translatesAutoresizingMaskIntoConstraints = false
+        enableSwitch.target = self
+        enableSwitch.action = #selector(switchToggled(_:))
+
+        let topRow = HubTheme.makeStack(
+            [iconBadge.view, headerText, HubTheme.makeSpacer(minWidth: 8), settingsButton, enableSwitch],
+            orientation: .horizontal,
+            alignment: .centerY,
+            spacing: 10
+        )
+
+        pinBadge.layer?.cornerRadius = 7
+        pinBadge.layer?.cornerCurve = .continuous
+        pinBadge.addSubview(pinLabel)
+        pinLabel.pinEdges(to: pinBadge, horizontal: 9, vertical: 4)
+
+        let idRow = HubTheme.makeStack(
+            [deviceIdLabel, HubTheme.makeSpacer(minWidth: 8), pinBadge],
+            orientation: .horizontal,
+            alignment: .centerY,
+            spacing: 8
+        )
+
+        copyIdButton.onClick = { [weak self] in self?.onCopyDeviceId?() }
+        regenButton.toolTip = "Generate a new Device ID"
+        regenButton.onClick = { [weak self] in self?.onRegenerateId?() }
+        let actionRow = HubTheme.makeStack([copyIdButton, regenButton, HubTheme.makeSpacer()], orientation: .horizontal, alignment: .centerY, spacing: 8)
+
+        remoteIdField.translatesAutoresizingMaskIntoConstraints = false
+        remoteIdField.bezelStyle = .roundedBezel
+        remoteIdField.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
+        remoteIdField.placeholderString = "Enter 9-digit ID (e.g. 482-915-703)"
+        remoteIdField.target = self
+        remoteIdField.action = #selector(connectSubmitted(_:))
+        (remoteIdField.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
+
+        connectButton.onClick = { [weak self] in self?.submitConnect() }
+        let connectRow = HubTheme.makeStack([remoteIdField, connectButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        remoteErrorLabel.isHidden = true
+
+        expandedStack.addArrangedSubview(HubTheme.makeDivider(alpha: 0.45))
+        expandedStack.addArrangedSubview(idRow)
+        expandedStack.addArrangedSubview(actionRow)
+        expandedStack.addArrangedSubview(HubTheme.makeDivider(alpha: 0.35))
+        expandedStack.addArrangedSubview(remoteTitleLabel)
+        expandedStack.addArrangedSubview(connectRow)
+        expandedStack.addArrangedSubview(remoteErrorLabel)
+
+        let root = HubTheme.makeStack([topRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
+        view.addSubview(root)
+        root.pinEdges(to: view)
+    }
+
+    func update(state: HubState, lang: AppLanguage) {
+        lastState = state
+        iconBadge.configure(symbol: "globe", tone: state.wanEnabled ? .accent : .muted)
+        enableSwitch.state = state.wanEnabled ? .on : .off
+        expandedStack.isHidden = !state.wanEnabled
+
+        if !state.wanEnabled {
+            subtitleLabel.stringValue = "Enable WAN to connect from anywhere"
+            subtitleLabel.textColor = .secondaryLabelColor
+            return
+        }
+
+        if let err = state.wanError, !err.isEmpty {
+            subtitleLabel.stringValue = err
+            subtitleLabel.textColor = .systemOrange
+        } else if state.wanState == "connected" {
+            subtitleLabel.stringValue = "WAN Online — Direct P2P ready"
+            subtitleLabel.textColor = .systemGreen
+        } else {
+            subtitleLabel.stringValue = "Connecting to signaling server..."
+            subtitleLabel.textColor = .secondaryLabelColor
+        }
+
+        deviceIdLabel.stringValue = state.wanDeviceId.isEmpty ? "--- --- ---" : state.wanDeviceId
+        if state.wanAccessPin.isEmpty {
+            pinBadge.isHidden = true
+        } else {
+            pinBadge.isHidden = false
+            pinLabel.stringValue = "PIN: \(state.wanAccessPin)"
+        }
+
+        copyIdButton.variant = state.wanCopied ? .success : .primary
+        copyIdButton.configure(
+            title: state.wanCopied ? "Copied!" : "Copy ID",
+            leadingSymbol: state.wanCopied ? "checkmark" : "doc.on.doc"
+        )
+        copyIdButton.isEnabled = !state.wanDeviceId.isEmpty
+    }
+
+    @objc private func switchToggled(_ sender: NSSwitch) {
+        onToggleEnabled?(sender.state == .on)
+    }
+
+    @objc private func connectSubmitted(_ sender: Any?) {
+        submitConnect()
+    }
+
+    private func submitConnect() {
+        let ok = onConnectRemote?(remoteIdField.stringValue) ?? false
+        if ok {
+            remoteErrorLabel.isHidden = true
+        } else {
+            remoteErrorLabel.stringValue = "Please enter a valid 9-digit Device ID."
+            remoteErrorLabel.isHidden = false
+        }
+    }
+
+    private func toggleSettingsPopover() {
+        if let pop = settingsPopover, pop.isShown {
+            pop.close()
+            return
+        }
+        guard let st = lastState else { return }
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.contentViewController = WanSettingsPopoverController(
+            displayName: st.wanDisplayName,
+            serverURL: st.wanCustomServerURL,
+            pin: st.wanAccessPin,
+            recordingsDir: st.wanRecordingsDir,
+            onSaveDisplayName: { [weak self] in self?.onSaveDisplayName?($0) },
+            onSavePin: { [weak self] in self?.onSavePin?($0) },
+            onSaveServer: { [weak self] in self?.onSaveServer?($0) },
+            onResetServer: { [weak self] in self?.onResetServer?() },
+            onOpenRecordings: { [weak self] in self?.onOpenRecordings?() }
+        )
+        pop.show(relativeTo: settingsButton.bounds, of: settingsButton, preferredEdge: .maxY)
+        settingsPopover = pop
+    }
+}

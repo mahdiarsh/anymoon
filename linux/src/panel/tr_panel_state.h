@@ -115,5 +115,7 @@ bool tr_panel_local_http_request(uint16_t port, const char *method, const char *
                                  int *http_status_out);
 bool tr_panel_post_local_direct(uint16_t port, const char *json_body, tr_panel_state_t *st,
                                 char *err_out, size_t err_cap);
+bool tr_panel_post_local_wan(uint16_t port, const char *json_body, tr_panel_state_t *st,
+                             char *err_out, size_t err_cap);
 void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool fuzz_mode);
 void tr_panel_populate_preview_state(tr_panel_state_t *st);

@@ -45,7 +45,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "RecentDesktopNames") }
     }
 
+    static func applySavedAppearance() {
+        let mode = UserDefaults.standard.string(forKey: "AppTheme") ?? "light"
+        switch mode {
+        case "dark":
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "system":
+            NSApp.appearance = nil
+        default:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.applySavedAppearance()
         #if !ANYMOON_RELEASE_APP || ANYMOON_UI_TEST
         let uiTestMode = UITestHarness.isEnabled(CommandLine.arguments)
         #else
@@ -98,8 +111,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let entry = host.transfer.download(for: token) else { return nil }
                     return (entry.url, entry.name)
                 }
+            },
+            recordingsDirProvider: { [host] in
+                await MainActor.run { host.wan.config.effectiveRecordingsDir }
             }
         )
+        host.wan.onStateChanged = { [weak self] in
+            self?.mainWindow?.model.refreshLocal()
+        }
         host.onDirectConfigChanged = { [server] config in
             guard let server else { return }
             try await server.configureDirect(config)
@@ -143,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     mainWindow?.model.refreshLocal()
                 }
                 updater.startAutomaticChecks()
+                host.wan.start()
                 startTailnetObservers()
                 await connectTailnet()
             } catch {
@@ -194,6 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        host.wan.stop()
         tailnetRecovery.stop()
         discoveryTask?.cancel()
         discoveryTask = nil

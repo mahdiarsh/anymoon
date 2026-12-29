@@ -18,6 +18,17 @@ typedef struct {
     char token[65];
 } tr_direct_settings_t;
 
+typedef struct {
+    bool enabled;
+    char rendezvous_url[256];
+    char device_id[16];
+    char device_secret[65];
+    char access_pin[32];
+    char pin_mode[16];
+    char display_name[64];
+    char recordings_dir[260];
+} tr_wan_settings_t;
+
 bool tr_settings_config_dir(char *out, size_t cap);
 bool tr_settings_path(char *out, size_t cap);
 int tr_settings_lock_acquire(const char *path);
@@ -29,6 +40,9 @@ bool tr_settings_parse_direct_port_jv(const tr_jv_t *v, uint16_t host_port, uint
 
 void tr_settings_load_direct(tr_direct_settings_t *out);
 bool tr_settings_save_direct(const tr_direct_settings_t *cfg);
+
+void tr_settings_load_wan(tr_wan_settings_t *out);
+bool tr_settings_save_wan(const tr_wan_settings_t *cfg);
 
 bool tr_settings_load_share_tab_is_direct(void);
 bool tr_settings_save_share_tab_is_direct(bool is_direct);

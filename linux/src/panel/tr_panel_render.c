@@ -176,6 +176,91 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
             tr_panel_draw_qr_badge(g, cr, l->qr_badge, st->qr_buf, st->qr_valid,
                                    hovered.kind == TR_HIT_QR_BADGE, pal);
         }
+    } else if (st->share_tab == TR_TAB_WAN) {
+        /* AnyMoon WAN Direct P2P Share Card */
+        double badge_x = l->share_card.x + (double)TR_CARD_PAD;
+        double badge_y = l->share_card.y + (double)TR_CARD_PAD;
+        tr_panel_fill_stroke_rounded_rect(g, cr, badge_x, badge_y, 40.0, 40.0, 10.0,
+                                          st->wan_enabled ? pal->accent_bg : tr_panel_rgba_with_alpha(pal->fg, 0.06),
+                                          tr_panel_rgba_make(0, 0, 0, 0), 0.0);
+        tr_panel_draw_icon_network(g, cr, badge_x + 20.0, badge_y + 20.0,
+                                   st->wan_enabled ? pal->accent_icon : pal->fg_muted);
+
+        double text_x = badge_x + 52.0;
+        double sub_w = l->wan_toggle.x - text_x - 12.0;
+        tr_panel_draw_text_box(g, cr, "Your Device ID", text_x, l->share_card.y + 15.0,
+                               sub_w, 22.0, &f_host, pal->fg);
+
+        const char *wsub = !st->wan_enabled
+            ? "Enable WAN to connect from anywhere"
+            : (st->wan_error[0] ? st->wan_error
+            : (strcmp(st->wan_state, "connected") == 0
+                ? "WAN Online — Direct P2P ready"
+                : "Connecting to signaling server..."));
+        tr_rgba_t wsub_col = (!st->wan_enabled) ? pal->fg_secondary
+                           : (st->wan_error[0] ? pal->warning
+                           : (strcmp(st->wan_state, "connected") == 0 ? pal->emerald_fg : pal->fg_secondary));
+        tr_panel_draw_text_box(g, cr, wsub, text_x, l->share_card.y + 37.0,
+                               sub_w, 18.0, &f_hint, wsub_col);
+
+        tr_panel_draw_toggle_switch(g, cr, l->wan_toggle, st->wan_enabled,
+                                    hovered.kind == TR_HIT_WAN_TOGGLE, pal);
+
+        if (st->wan_enabled) {
+            tr_panel_draw_hline(g, cr, l->share_card.x + (double)TR_CARD_PAD,
+                                l->share_card.x + l->share_card.w - (double)TR_CARD_PAD,
+                                l->share_card.y + 66.5, pal->divider);
+
+            const tr_text_style_t f_wan_id = { "JetBrains Mono, Monospace", 19.0, TR_PANGO_WEIGHT_BOLD, TR_PANGO_ALIGN_LEFT, TR_PANGO_ELLIPSIZE_END };
+            const char *id_str = st->wan_device_id[0] ? st->wan_device_id : "--- --- ---";
+            tr_panel_draw_text_box(g, cr, id_str, l->share_card.x + (double)TR_CARD_PAD,
+                                   l->share_card.y + 78.0, 210.0, 30.0, &f_wan_id, pal->fg);
+
+            /* 4-digit PIN pill on right side */
+            if (st->wan_access_pin[0]) {
+                char pin_lbl[48];
+                snprintf(pin_lbl, sizeof(pin_lbl), "PIN: %s", st->wan_access_pin);
+                double ptw = 0.0, pth = 0.0;
+                tr_panel_measure_text(g, cr, pin_lbl, &f_mono, 150.0, &ptw, &pth);
+                double pw = ptw + 20.0;
+                double px = l->share_card.x + l->share_card.w - (double)TR_CARD_PAD - pw;
+                double py = l->share_card.y + 80.0;
+                tr_panel_fill_stroke_rounded_rect(g, cr, px, py, pw, 26.0, 8.0,
+                                                  pal->seg_track, pal->border, 1.0);
+                tr_panel_draw_text_box(g, cr, pin_lbl, px + 10.0, py, pw - 20.0, 26.0,
+                                       &f_mono, pal->fg);
+            }
+
+            /* Primary #03827C Copy ID button */
+            bool has_id = (st->wan_device_id[0] != '\0');
+            bool cid_hot = (hovered.kind == TR_HIT_WAN_COPY_ID);
+            bool cid_prs = (pressed.kind == TR_HIT_WAN_COPY_ID);
+            bool cid_copied = (now_ms < st->wan_copied_until_ms);
+            tr_rgba_t cbg = cid_copied ? pal->emerald
+                          : cid_prs    ? pal->accent_press
+                          : cid_hot    ? pal->accent_hover
+                                       : pal->accent;
+            if (!has_id) cbg = tr_panel_rgba_with_alpha(pal->accent, 0.45);
+            tr_panel_fill_stroke_rounded_rect(g, cr, l->wan_copy_id.x, l->wan_copy_id.y,
+                                              l->wan_copy_id.w, l->wan_copy_id.h, 8.0,
+                                              cbg, tr_panel_rgba_make(0, 0, 0, 0), 0.0);
+            tr_text_style_t f_cbtn = f_btn;
+            f_cbtn.align = TR_PANGO_ALIGN_CENTER;
+            tr_panel_draw_text_box(g, cr, cid_copied ? "Copied!" : "Copy ID",
+                                   l->wan_copy_id.x, l->wan_copy_id.y,
+                                   l->wan_copy_id.w, l->wan_copy_id.h, &f_cbtn, pal->accent_fg);
+
+            /* Regenerate Device ID button */
+            bool reg_hot = (hovered.kind == TR_HIT_WAN_REGEN_ID);
+            bool reg_prs = (pressed.kind == TR_HIT_WAN_REGEN_ID);
+            tr_panel_fill_stroke_rounded_rect(g, cr, l->wan_regen_id.x, l->wan_regen_id.y,
+                                              l->wan_regen_id.w, l->wan_regen_id.h, 8.0,
+                                              reg_prs ? pal->press : reg_hot ? pal->hover : tr_panel_rgba_with_alpha(pal->fg, 0.05),
+                                              reg_hot ? pal->border_strong : pal->border, 1.0);
+            tr_panel_draw_icon_refresh(g, cr, l->wan_regen_id.x + l->wan_regen_id.w * 0.5,
+                                       l->wan_regen_id.y + l->wan_regen_id.h * 0.5,
+                                       reg_hot ? pal->fg : pal->fg_secondary);
+        }
     } else {
         /* Direct Network (LAN / VPN) Share Card */
         double badge_x = l->share_card.x + (double)TR_CARD_PAD;

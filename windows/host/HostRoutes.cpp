@@ -464,6 +464,17 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         writeUpdateStatus(doc.root().addObj("update"), updaterMgr.snapshot());
         reply(res, doc);
     });
+    srv.Post("/api/quit", [&, isDirect, wanClient](const Req& r, Res& res) {
+        if (isDirect || !local(r)) return replyError(res, "Local access required.", 403);
+        auto doc = MutJsonDoc::object();
+        doc.root().set("ok", true);
+        reply(res, doc);
+        std::thread([wanClient] {
+            Sleep(60);
+            if (wanClient) wanClient->stop();
+            tv::stopServiceIfRunning();
+        }).detach();
+    });
     auto displayModeRoute = [&, ownerOf](const Req& r, Res& res) {
         if (!physicalModes) return replyError(res, "Physical display modes unavailable", 404);
         std::unique_lock lock(mutex);

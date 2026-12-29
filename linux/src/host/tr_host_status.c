@@ -118,6 +118,28 @@ static char *build_status_json(tr_host_t *host, const anyhttp_req_t *req, bool i
     tr_jb_kv_str(&jb, "state", "idle");
     tr_jb_obj_end(&jb);
 
+    if (host->wan) {
+        tr_wan_status_t ws;
+        tr_wan_get_status(host->wan, &ws);
+        tr_jb_kv_obj_begin(&jb, "wan");
+        tr_jb_kv_bool(&jb, "enabled", ws.enabled);
+        tr_jb_kv_str(&jb, "state", ws.state);
+        tr_jb_kv_str(&jb, "deviceId", ws.device_id);
+        tr_jb_kv_str(&jb, "formattedId", ws.formatted_id);
+        tr_jb_kv_str(&jb, "accessPin", ws.access_pin);
+        tr_jb_kv_str(&jb, "pinMode", ws.pin_mode);
+        tr_jb_kv_bool(&jb, "isCustomServer", ws.is_custom_server);
+        if (ws.is_custom_server && ws.rendezvous_url[0]) {
+            tr_jb_kv_str(&jb, "rendezvousUrl", ws.rendezvous_url);
+        }
+        tr_jb_kv_str(&jb, "portalUrl", ws.portal_url);
+        if (ws.display_name[0]) tr_jb_kv_str(&jb, "displayName", ws.display_name);
+        if (ws.recordings_dir[0]) tr_jb_kv_str(&jb, "recordingsDir", ws.recordings_dir);
+        if (ws.srflx[0]) tr_jb_kv_str(&jb, "srflx", ws.srflx);
+        if (ws.error[0]) tr_jb_kv_str(&jb, "error", ws.error);
+        tr_jb_obj_end(&jb);
+    }
+
     if (local && !host->cfg.direct_mode) {
         bool dn_enabled = (host->direct_http != NULL);
         uint16_t dn_port = host->direct_port ? host->direct_port : TR_DIRECT_DEFAULT_PORT;
