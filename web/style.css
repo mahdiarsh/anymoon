@@ -6,9 +6,9 @@
   --faint: #a1a1aa;
   --line: #27272a;
   --line-strong: #3f3f46;
-  --accent: #3b82f6;
-  --accent-soft: rgba(59, 130, 246, 0.16);
-  --accent-ink: #93c5fd;
+  --accent: #03827c;
+  --accent-soft: rgba(3, 130, 124, 0.16);
+  --accent-ink: #5eead4;
   font:
     15px/1.45 -apple-system,
     BlinkMacSystemFont,
@@ -213,8 +213,8 @@ body.view-mode {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: rgba(59, 130, 246, 0.14);
-  border: 1px solid rgba(96, 165, 250, 0.25);
+  background: rgba(3, 130, 124, 0.14);
+  border: 1px solid rgba(45, 212, 191, 0.25);
 }
 #connection.failed .connectionBadge {
   background: rgba(239, 68, 68, 0.16);
@@ -234,7 +234,7 @@ body.view-mode {
   height: 22px;
   border-radius: 50%;
   border: 2.5px solid rgba(255, 255, 255, 0.18);
-  border-top-color: #60a5fa;
+  border-top-color: #2dd4bf;
   animation: spin 0.8s linear infinite;
 }
 #connection.failed .spinner {
@@ -286,12 +286,12 @@ body.view-mode {
   outline: none;
 }
 #authToken:focus {
-  border-color: #60a5fa;
+  border-color: #2dd4bf;
   background: rgba(255, 255, 255, 0.12);
 }
 #authSubmit {
-  background: #2563eb;
-  border-color: #3b82f6;
+  background: #026e69;
+  border-color: #03827c;
   color: #ffffff;
   padding: 8px 20px;
   font-size: 13.5px;
@@ -300,7 +300,7 @@ body.view-mode {
 }
 #authSubmit:hover {
   background: #1d4ed8;
-  border-color: #60a5fa;
+  border-color: #2dd4bf;
 }
 .authError {
   margin: 0;
@@ -319,8 +319,8 @@ body.view-mode {
   display: none;
 }
 #connection :is(#reconnect, #switchDirection) {
-  background: #2563eb;
-  border-color: #3b82f6;
+  background: #026e69;
+  border-color: #03827c;
   color: #ffffff;
   padding: 8px 20px;
   font-size: 13.5px;
@@ -329,7 +329,7 @@ body.view-mode {
 }
 #connection :is(#reconnect, #switchDirection):hover {
   background: #1d4ed8;
-  border-color: #60a5fa;
+  border-color: #2dd4bf;
 }
 #connection :is(#addVirtualButton, #keepDirection, #copyForAI) {
   display: inline-flex;
@@ -426,8 +426,8 @@ body.view-mode {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #60a5fa;
-  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.25);
+  background: #2dd4bf;
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.25);
   flex: none;
 }
 #toolbar #qualityButton .btnLabel {
@@ -470,10 +470,10 @@ body.view-mode {
 #toolbar #updateButton[data-state='downloading'],
 #toolbar #updateButton[data-state='verifying'],
 #toolbar #updateButton[data-state='installing'] {
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.22);
-  border-color: rgba(96, 165, 250, 0.5);
-  box-shadow: 0 0 10px rgba(59, 130, 246, 0.22);
+  color: #5eead4;
+  background: rgba(3, 130, 124, 0.22);
+  border-color: rgba(45, 212, 191, 0.5);
+  box-shadow: 0 0 10px rgba(3, 130, 124, 0.22);
 }
 #toolbar #updateButton .update-progress {
   display: none;
@@ -528,9 +528,9 @@ body.view-mode {
   font-size: 11.5px;
   font-weight: 550;
   font-variant-numeric: tabular-nums;
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.16);
-  border: 1px solid rgba(96, 165, 250, 0.25);
+  color: #5eead4;
+  background: rgba(3, 130, 124, 0.16);
+  border: 1px solid rgba(45, 212, 191, 0.25);
   padding: 2px 8px;
   border-radius: 999px;
 }
@@ -559,7 +559,7 @@ body.view-mode {
   height: 100%;
   width: 0%;
   border-radius: 999px;
-  background: #60a5fa;
+  background: #2dd4bf;
   transition: width 0.22s ease;
 }
 .updateProgressFill.indeterminate {
@@ -584,8 +584,8 @@ body.view-mode {
 }
 .updatePrimary {
   width: 100%;
-  background: #2563eb;
-  border: 1px solid #3b82f6;
+  background: #026e69;
+  border: 1px solid #03827c;
   color: #ffffff;
   padding: 8px 14px;
   border-radius: 9px;
@@ -597,7 +597,7 @@ body.view-mode {
 }
 .updatePrimary:hover:not(:disabled) {
   background: #1d4ed8;
-  border-color: #60a5fa;
+  border-color: #2dd4bf;
 }
 .updatePrimary:disabled {
   opacity: 0.55;
@@ -613,8 +613,8 @@ body.view-mode {
 #toolbar #pinBarButton[aria-pressed='true'],
 #toolbar #mouseButton[aria-pressed='true'],
 #toolbar #keyboardButton[aria-pressed='true'] {
-  background: rgba(59, 130, 246, 0.28);
-  color: #93c5fd;
+  background: rgba(3, 130, 124, 0.28);
+  color: #5eead4;
 }
 #toolbar #sound[aria-pressed='false'] {
   background: rgba(239, 68, 68, 0.18);
@@ -673,7 +673,7 @@ body.view-mode {
   inset: 0;
   pointer-events: none;
   z-index: 4;
-  box-shadow: inset 0 0 0 2px rgba(96, 165, 250, 0.68), inset 0 0 26px rgba(59, 130, 246, 0.2);
+  box-shadow: inset 0 0 0 2px rgba(45, 212, 191, 0.68), inset 0 0 26px rgba(3, 130, 124, 0.2);
 }
 #transferStack {
   position: absolute;
@@ -729,7 +729,7 @@ body.view-mode {
   border-radius: 999px;
   padding: 4px 11px;
   min-height: 0;
-  background: rgba(59, 130, 246, 0.34);
+  background: rgba(3, 130, 124, 0.34);
   color: #dbeafe;
   font-size: 12px;
   font-weight: 600;
@@ -737,7 +737,7 @@ body.view-mode {
   flex: none;
 }
 #transferToastAction:hover {
-  background: rgba(59, 130, 246, 0.5);
+  background: rgba(3, 130, 124, 0.5);
   color: #ffffff;
 }
 #transferToastDismiss {
@@ -833,7 +833,7 @@ body.view-mode {
   color: rgba(244, 244, 245, 0.88);
 }
 .tqBadge.dest-clipboard {
-  background: rgba(59, 130, 246, 0.24);
+  background: rgba(3, 130, 124, 0.24);
   color: #bfdbfe;
 }
 .tqBadge.dest-desktop,
@@ -876,7 +876,7 @@ body.view-mode {
   height: 100%;
   width: 0%;
   border-radius: 999px;
-  background: #60a5fa;
+  background: #2dd4bf;
   transition: width 0.12s linear;
 }
 .tqRow.status-done .tqFill {
@@ -952,7 +952,7 @@ body.view-mode {
 }
 .dropZone.active {
   transform: translateY(-1px);
-  border-color: #60a5fa;
+  border-color: #2dd4bf;
   background: rgba(37, 99, 235, 0.36);
   color: #ffffff;
 }
@@ -993,8 +993,8 @@ body.view-mode {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46), 0 0 0 0.5px rgba(52, 211, 153, 0.24) inset;
 }
 #dropCursorBadge[data-kind='desktop'] .dropCursorPill {
-  border-color: rgba(96, 165, 250, 0.52);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46), 0 0 0 0.5px rgba(96, 165, 250, 0.24) inset;
+  border-color: rgba(45, 212, 191, 0.52);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46), 0 0 0 0.5px rgba(45, 212, 191, 0.24) inset;
 }
 #dropCursorBadge[data-kind='app'] .dropCursorPill {
   border-color: rgba(167, 139, 250, 0.54);
@@ -1018,11 +1018,11 @@ body.view-mode {
 }
 #dropCursorBadge[data-kind='desktop'] .dcbIconDesktop {
   display: block;
-  color: #60a5fa;
+  color: #2dd4bf;
 }
 #dropCursorBadge[data-kind='app'] .dcbIconApp {
   display: block;
-  color: #c4b5fd;
+  color: #5eead4;
 }
 .dropCursorLabel {
   font-size: 12.5px;
@@ -1144,8 +1144,8 @@ body.view-mode {
 }
 #dockKeyboard:active {
   transform: scale(0.94);
-  background: rgba(59, 130, 246, 0.36);
-  border-color: rgba(96, 165, 250, 0.65);
+  background: rgba(3, 130, 124, 0.36);
+  border-color: rgba(45, 212, 191, 0.65);
 }
 #mouseDock .mouseKey {
   min-width: 0;
@@ -1188,8 +1188,8 @@ body.view-mode {
 }
 #mouseDock .mouseKey.held .keyShape,
 #mouseDock .mouseKey[aria-pressed='true'] .keyShape {
-  fill: rgba(59, 130, 246, 0.36);
-  stroke: rgba(96, 165, 250, 0.72);
+  fill: rgba(3, 130, 124, 0.36);
+  stroke: rgba(45, 212, 191, 0.72);
 }
 #mouseDock .mouseWheel {
   position: relative;
@@ -1234,9 +1234,9 @@ body.view-mode {
 }
 #mouseDock .mouseWheel.held,
 #mouseDock .mouseWheel.scrolling {
-  border-color: rgba(96, 165, 250, 0.72);
+  border-color: rgba(45, 212, 191, 0.72);
   box-shadow:
-    0 0 0 1px rgba(96, 165, 250, 0.35),
+    0 0 0 1px rgba(45, 212, 191, 0.35),
     inset 0 2px 5px rgba(0, 0, 0, 0.55),
     inset 0 -2px 5px rgba(0, 0, 0, 0.55);
 }
@@ -1384,9 +1384,9 @@ dialog {
   --ink: #f4f4f5;
   --faint: #a1a1aa;
   --line: rgba(255, 255, 255, 0.12);
-  --accent: #60a5fa;
-  --accent-soft: rgba(59, 130, 246, 0.22);
-  --accent-ink: #93c5fd;
+  --accent: #2dd4bf;
+  --accent-soft: rgba(3, 130, 124, 0.22);
+  --accent-ink: #5eead4;
   position: fixed;
   z-index: 3;
   top: calc(max(12px, env(safe-area-inset-top)) + 52px);
@@ -1490,7 +1490,7 @@ dialog select:hover {
   flex: none;
   font-size: 13px;
   font-weight: 700;
-  color: #60a5fa;
+  color: #2dd4bf;
   text-align: center;
 }
 .rowInfo {
@@ -1899,8 +1899,8 @@ body:not(.touch-mode) .touch-only {
   white-space: nowrap;
 }
 #keyBar button[aria-pressed='true'] {
-  background: rgba(59, 130, 246, 0.42);
-  border-color: rgba(96, 165, 250, 0.65);
+  background: rgba(3, 130, 124, 0.42);
+  border-color: rgba(45, 212, 191, 0.65);
   color: #dbeafe;
 }
 #keyBar .keyBarArrows {
