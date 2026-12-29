@@ -1141,7 +1141,7 @@ void activate(int id) {
             std::wstring val(size_t(std::max(0, len)) + 1, L'\0');
             if (len > 0) GetWindowTextW(wanIdEdit, val.data(), len + 1);
             val.resize(wcslen(val.c_str()));
-            connectToWanId(val);
+            connectToWanId(val, true);
         } else {
             openWanConnectDialog();
         }

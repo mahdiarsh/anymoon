@@ -53,7 +53,7 @@ try {
             continue
         }
         Write-Host "Signing $file ..."
-        & $signtool sign /fd SHA256 /tr $TimestampUrl /td SHA256 /f $PfxPath /p $Password /d "AnyMoon Remote Desktop" /du "https://github.com/mahdiarsh/anymoon" $file
+        & $signtool sign /fd SHA256 /tr $TimestampUrl /td SHA256 /f $PfxPath /p $Password /d "AnyMoon Remote Desktop" /du "https://github.com/mahdiyar-shabpiray/anymoon" $file
         if ($LASTEXITCODE -ne 0) {
             throw "signtool failed for $file (exit $LASTEXITCODE)"
         }

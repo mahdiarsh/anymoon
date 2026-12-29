@@ -253,6 +253,37 @@ void layoutDevices() {
     putScrollable(EmptyLabel, 36, deviceTop() + 13, width - 72, 32);
 }
 
+static int measureEditTextHeightPx(HWND edit) {
+    int lineH = px(17);
+    if (!edit || !IsWindow(edit)) return lineH;
+    HDC hdc = GetDC(edit);
+    if (hdc) {
+        HFONT f = reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0));
+        HGDIOBJ old = f ? SelectObject(hdc, f) : nullptr;
+        TEXTMETRICW tm{};
+        if (GetTextMetricsW(hdc, &tm) && tm.tmHeight > 0) {
+            lineH = tm.tmHeight;
+        }
+        if (old) SelectObject(hdc, old);
+        ReleaseDC(edit, hdc);
+    }
+    return lineH;
+}
+
+static void placeCenteredEdit(HWND edit, int xPx, int frameTopPx, int wPx, int frameHPx, bool visible, int clipTopPx, int clipBottomPx) {
+    if (!edit || !IsWindow(edit)) return;
+    int textH = measureEditTextHeightPx(edit);
+    int editH = std::max(12, std::min(frameHPx - 2, textH + 2));
+    int editTop = frameTopPx + (frameHPx - editH) / 2;
+    const bool clipped = (frameTopPx < clipTopPx) || (frameTopPx + frameHPx > clipBottomPx);
+    if (visible && !clipped) {
+        SetWindowPos(edit, nullptr, xPx, editTop, wPx, editH,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else {
+        ShowWindow(edit, SW_HIDE);
+    }
+}
+
 void layout() {
     RECT r{};
     GetClientRect(window, &r);
@@ -348,14 +379,8 @@ void layout() {
     putScrollable(WanConnectBtn, 36 + editW + 10, connectCardTop + 40, connectBtnW, 34);
     if (wanIdEdit && IsWindow(wanIdEdit)) {
         const bool showEdit = (shareTab == ShareTab::Wan) && !settingsOpen;
-        const int editTop = px(connectCardTop + 40) - scrollY + px(4);
-        const bool clipped = (editTop < px(kHeaderH)) || (editTop + px(26) > px(height - kFooterH));
-        if (showEdit && !clipped) {
-            SetWindowPos(wanIdEdit, nullptr, px(36 + 10), editTop, px(editW - 20), px(26),
-                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        } else {
-            ShowWindow(wanIdEdit, SW_HIDE);
-        }
+        placeCenteredEdit(wanIdEdit, px(36 + 10), px(connectCardTop + 40) - scrollY,
+                          px(editW - 20), px(34), showEdit, px(kHeaderH), px(height - kFooterH));
     }
 
     // Live autocomplete suggestion dropdown rows inside Card 2 underneath wanIdEdit
@@ -411,16 +436,8 @@ void layout() {
     putScrollable(SetLoginToggle, width - 36 - 38, 96, 38, 22);
     putScrollable(SetUnlockToggle, width - 36 - 38, 142, 38, 22);
     putScrollable(SetAliasSaveBtn, 36 + editBoxW + 10, 220, saveBtnW, 32);
-    if (settingsAliasEdit && IsWindow(settingsAliasEdit)) {
-        const int aeTop = px(220) - scrollY + px(4);
-        const bool clipped = (aeTop < px(kHeaderH + 4)) || (aeTop + px(26) > px(height - kFooterH - 4));
-        if (settingsOpen && !clipped) {
-            SetWindowPos(settingsAliasEdit, nullptr, px(36 + 10), aeTop, px(editBoxW - 20), px(24),
-                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        } else {
-            ShowWindow(settingsAliasEdit, SW_HIDE);
-        }
-    }
+    placeCenteredEdit(settingsAliasEdit, px(36 + 10), px(220) - scrollY,
+                      px(editBoxW - 20), px(32), settingsOpen, px(kHeaderH + 4), px(height - kFooterH - 4));
 
     // Card 2 (y = 302, h = 152): Password + mode pills + Trusted Favorites
     putScrollable(SetPinSaveBtn, 36 + editBoxW + 10, 316, saveBtnW, 32);
@@ -428,16 +445,8 @@ void layout() {
     putScrollable(SetPinCustomBtn, 36 + triW + 6, 358, triW, 28);
     putScrollable(SetPinRotateBtn, 36 + (triW + 6) * 2, 358, triW, 28);
     putScrollable(SetTrustedFavToggle, width - 36 - 38, 410, 38, 22);
-    if (settingsPinEdit && IsWindow(settingsPinEdit)) {
-        const int peTop = px(316) - scrollY + px(4);
-        const bool clipped = (peTop < px(kHeaderH + 4)) || (peTop + px(26) > px(height - kFooterH - 4));
-        if (settingsOpen && !clipped) {
-            SetWindowPos(settingsPinEdit, nullptr, px(36 + 10), peTop, px(editBoxW - 20), px(24),
-                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        } else {
-            ShowWindow(settingsPinEdit, SW_HIDE);
-        }
-    }
+    placeCenteredEdit(settingsPinEdit, px(36 + 10), px(316) - scrollY,
+                      px(editBoxW - 20), px(32), settingsOpen, px(kHeaderH + 4), px(height - kFooterH - 4));
 
     // Card 3 (y = 492, h = 186): Video Quality + Full Control + Clipboard Sync + Remote Audio
     putScrollable(SetQualityAutoBtn, 36, 526, triW, 28);
@@ -458,30 +467,14 @@ void layout() {
     const int urlEditW = std::max(120, availW - saveBtnW - defBtnW - 16);
     putScrollable(SetUrlDefaultBtn, 36 + urlEditW + 8, 898, defBtnW, 32);
     putScrollable(SetUrlSaveBtn, 36 + urlEditW + 8 + defBtnW + 8, 898, saveBtnW, 32);
-    if (settingsUrlEdit && IsWindow(settingsUrlEdit)) {
-        const int ueTop = px(898) - scrollY + px(4);
-        const bool clipped = (ueTop < px(kHeaderH + 4)) || (ueTop + px(26) > px(height - kFooterH - 4));
-        if (settingsOpen && !clipped) {
-            SetWindowPos(settingsUrlEdit, nullptr, px(36 + 10), ueTop, px(urlEditW - 20), px(24),
-                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        } else {
-            ShowWindow(settingsUrlEdit, SW_HIDE);
-        }
-    }
+    placeCenteredEdit(settingsUrlEdit, px(36 + 10), px(898) - scrollY,
+                      px(urlEditW - 20), px(32), settingsOpen, px(kHeaderH + 4), px(height - kFooterH - 4));
 
     // Card 6 (y = 974, h = 88): Recordings & Screenshots Folder + Browse + Save
     putScrollable(SetRecBrowseBtn, 36 + urlEditW + 8, 1016, defBtnW, 32);
     putScrollable(SetRecSaveBtn, 36 + urlEditW + 8 + defBtnW + 8, 1016, saveBtnW, 32);
-    if (settingsRecDirEdit && IsWindow(settingsRecDirEdit)) {
-        const int reTop = px(1016) - scrollY + px(4);
-        const bool clipped = (reTop < px(kHeaderH + 4)) || (reTop + px(26) > px(height - kFooterH - 4));
-        if (settingsOpen && !clipped) {
-            SetWindowPos(settingsRecDirEdit, nullptr, px(36 + 10), reTop, px(urlEditW - 20), px(24),
-                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        } else {
-            ShowWindow(settingsRecDirEdit, SW_HIDE);
-        }
-    }
+    placeCenteredEdit(settingsRecDirEdit, px(36 + 10), px(1016) - scrollY,
+                      px(urlEditW - 20), px(32), settingsOpen, px(kHeaderH + 4), px(height - kFooterH - 4));
 
     layoutDevices();
 

@@ -774,7 +774,7 @@ static void postModernAlert(HWND owner, const std::wstring &title, const std::ws
     showModernAlert(owner, title, body, isError);
 }
 
-void connectToWanId(const std::wstring &rawId) {
+void connectToWanId(const std::wstring &rawId, bool fromConnectBtn) {
     std::wstring digits;
     for (wchar_t ch : rawId) {
         if (ch >= 0x06F0 && ch <= 0x06F9) ch = wchar_t(L'0' + (ch - 0x06F0));
@@ -787,6 +787,7 @@ void connectToWanId(const std::wstring &rawId) {
         if (wanIdEdit && IsWindow(wanIdEdit)) SetFocus(wanIdEdit);
         return;
     }
+    if (fromConnectBtn) triggerConnectBtnAnim();
     std::wstring formatted = digits.substr(0, 3) + L"-" + digits.substr(3, 3) + L"-" + digits.substr(6, 3);
     std::string idUtf8 = utf8(digits);
     HWND owner = window;

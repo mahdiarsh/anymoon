@@ -2,11 +2,11 @@
   "name": "anymoon-server",
   "version": "2.0.1",
   "description": "Lightweight control-plane-only WAN Rendezvous & WebRTC Signaling Server for AnyMoon (Zero Media Relay)",
-  "author": "Mahdiyar Shabpiray (https://github.com/mahdiarsh)",
-  "homepage": "https://github.com/mahdiarsh/anymoon",
+  "author": "Mahdiyar Shabpiray (https://github.com/mahdiyar-shabpiray)",
+  "homepage": "https://github.com/mahdiyar-shabpiray/anymoon",
   "repository": {
     "type": "git",
-    "url": "https://github.com/mahdiarsh/anymoon.git"
+    "url": "https://github.com/mahdiyar-shabpiray/anymoon.git"
   },
   "keywords": [
     "anymoon",

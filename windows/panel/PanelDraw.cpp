@@ -729,9 +729,49 @@ static void drawControl(int id) {
             drawText(controls[id].text, wanPinCopied ? fmtSmall.Get() : tf, 0.0f, 0.0f, float(bw), float(bh), fg,
                      DWRITE_TEXT_ALIGNMENT_CENTER);
         } else if (id == WanConnectBtn) {
-            COLORREF topC = pressed ? RGB(2, 112, 107) : hot ? RGB(6, 162, 154) : RGB(4, 146, 139);
-            COLORREF botC = pressed ? RGB(2, 96, 92) : hot ? RGB(3, 142, 136) : RGB(3, 130, 124);
-            fillGradientButton(0.0f, 0.0f, float(bw), float(bh), pxf(9.0f), topC, botC, pressed ? 0.08f : 0.16f);
+            const ULONGLONG nowMs = GetTickCount64();
+            const bool isBtnConn = (connectBtnAnimUntilMs > 0 && nowMs < connectBtnAnimUntilMs);
+            COLORREF topC = isBtnConn ? RGB(3, 126, 120)
+                          : pressed   ? RGB(2, 112, 107)
+                          : hot       ? RGB(6, 162, 154)
+                                      : RGB(4, 146, 139);
+            COLORREF botC = isBtnConn ? RGB(2, 104, 99)
+                          : pressed   ? RGB(2, 96, 92)
+                          : hot       ? RGB(3, 142, 136)
+                                      : RGB(3, 130, 124);
+            const float rad = pxf(9.0f);
+            fillGradientButton(0.0f, 0.0f, float(bw), float(bh), rad, topC, botC, pressed ? 0.08f : 0.16f);
+            if (isBtnConn) {
+                const float phase = float((nowMs - connectBtnAnimStartMs) % 1050ULL) / 1050.0f;
+                const float ang = phase * 6.2831853f;
+                const float pulse = 0.34f + 0.24f * (0.5f + 0.5f * std::sin(ang * 2.0f));
+                auto haloBr = makeBrush(accent, pulse);
+                rt->DrawRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(-pxf(1.5f), -pxf(1.5f), float(bw) + pxf(1.5f), float(bh) + pxf(1.5f)),
+                                      rad + pxf(1.5f), rad + pxf(1.5f)),
+                    haloBr.Get(), pxf(2.8f));
+                const float cx = float(bw) * 0.5f;
+                const float cy = float(bh) * 0.5f;
+                const float rr = std::max(float(bw), float(bh)) * 0.58f;
+                const float dx = std::cos(ang) * rr;
+                const float dy = std::sin(ang) * rr;
+                D2D1_GRADIENT_STOP stops[3] = {
+                    {0.0f, d2dColor(accent, 0.18f)},
+                    {0.58f, d2dColor(RGB(45, 212, 191), 0.95f)},
+                    {1.0f, d2dColor(RGB(204, 251, 241), 1.0f)},
+                };
+                ComPtr<ID2D1GradientStopCollection> coll;
+                if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 3, &coll))) {
+                    ComPtr<ID2D1LinearGradientBrush> grad;
+                    auto props = D2D1::LinearGradientBrushProperties(
+                        D2D1::Point2F(cx - dx, cy - dy), D2D1::Point2F(cx + dx, cy + dy));
+                    if (SUCCEEDED(rt->CreateLinearGradientBrush(props, coll.Get(), &grad))) {
+                        rt->DrawRoundedRectangle(
+                            D2D1::RoundedRect(D2D1::RectF(0.75f, 0.75f, float(bw) - 0.75f, float(bh) - 0.75f), rad, rad),
+                            grad.Get(), pxf(2.3f));
+                    }
+                }
+            }
             drawText(controls[id].text, fmtSemiBold.Get(), 0.0f, 0.0f, float(bw), float(bh), accentText,
                      DWRITE_TEXT_ALIGNMENT_CENTER);
         } else {

@@ -46,6 +46,13 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
                 connectingCardKey.clear();
             }
         }
+        if (connectBtnAnimUntilMs != 0) {
+            if (now < connectBtnAnimUntilMs) {
+                needMore = true;
+            } else {
+                connectBtnAnimUntilMs = 0;
+            }
+        }
         InvalidateRect(w, nullptr, FALSE);
         if (!needMore) KillTimer(w, 18);
     }

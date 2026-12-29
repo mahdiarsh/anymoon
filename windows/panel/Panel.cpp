@@ -67,6 +67,8 @@ tv::FlatMap<std::wstring, float> cardHoverAnim;
 std::wstring connectingCardKey;
 ULONGLONG connectingCardStartMs = 0;
 ULONGLONG connectingCardUntilMs = 0;
+ULONGLONG connectBtnAnimStartMs = 0;
+ULONGLONG connectBtnAnimUntilMs = 0;
 
 void startCardAnimTimer() {
     if (window && IsWindow(window)) {
@@ -78,6 +80,13 @@ void triggerCardConnecting(const std::wstring &key) {
     connectingCardKey = key;
     connectingCardStartMs = GetTickCount64();
     connectingCardUntilMs = connectingCardStartMs + 3500ULL;
+    startCardAnimTimer();
+    if (window && IsWindow(window)) InvalidateRect(window, nullptr, FALSE);
+}
+
+void triggerConnectBtnAnim() {
+    connectBtnAnimStartMs = GetTickCount64();
+    connectBtnAnimUntilMs = connectBtnAnimStartMs + 3500ULL;
     startCardAnimTimer();
     if (window && IsWindow(window)) InvalidateRect(window, nullptr, FALSE);
 }
@@ -783,7 +792,7 @@ static LRESULT CALLBACK wanIdEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UI
             return 0;
         }
         idSuggestions.clear();
-        connectToWanId(val);
+        connectToWanId(val, true);
         return 0;
     }
     if (msg == WM_NCDESTROY) {
@@ -797,7 +806,7 @@ static RECT wanIdFrameRect() {
     if (!wanIdEdit || !IsWindow(wanIdEdit) || !IsWindowVisible(wanIdEdit)) return rc;
     if (GetWindowRect(wanIdEdit, &rc) && window) {
         MapWindowPoints(nullptr, window, reinterpret_cast<POINT *>(&rc), 2);
-        InflateRect(&rc, px(10), px(4));
+        InflateRect(&rc, px(10), px(9));
     }
     return rc;
 }
