@@ -19,12 +19,12 @@ Direct peer-to-peer WebRTC over UDP with automatic encrypted WSS fallback when a
 - **Self-Hosted Server Support:** Built-in server URL is hidden in Settings; enter your own `wss://...` server URL anytime or click **`Default`** to revert.
 - **Automatic Live Updates & Standard Installer:** Checks & updates automatically when idle (even if the app is already open) and relaunches cleanly; packaged with Inno Setup 6 (`unins000.exe`, Programs & Features entry, Desktop shortcut).
 
-### Download (`v2.0.43` — Windows, Linux, macOS & Server)
-Download the latest release (`v2.0.43`) from the [Releases](https://github.com/mahdiarsh/anymoon/releases/latest) page:
+### Download (`v2.0.44` — Windows, Linux, macOS & Server)
+Download the latest release (`v2.0.44`) from the [Releases](https://github.com/mahdiarsh/anymoon/releases/latest) page:
 - **Windows x64:** `AnyMoon-Setup.exe` (installer, recommended) or `AnyMoon-windows-x64-portable.zip` (portable)
 - **Linux x64:** `AnyMoon-linux-x64.tar.gz`
-- **macOS (Apple Silicon arm64):** `AnyMoon-macos-2.0.43-arm64.dmg` or `.zip`
-- **Self-Hosted Server:** `AnyMoon-server-2.0.43.tar.gz` (or directly from `rendezvous-server/` in this repo)
+- **macOS (Apple Silicon arm64):** `AnyMoon-macos-2.0.44-arm64.dmg` or `.zip`
+- **Self-Hosted Server:** `AnyMoon-server-2.0.44.tar.gz` (or directly from `rendezvous-server/` in this repo)
 
 ### Self-Hosted Server Setup (Linux)
 Deploy your own lightweight signaling server (`rendezvous-server/`) on any Ubuntu/Debian VPS using **any free port** (no need to occupy `443` or `8443`):
@@ -49,7 +49,7 @@ Requirements:
 - Inno Setup 6 (optional, for building `AnyMoon-Setup.exe`)
 
 ```powershell
-cmake -G Ninja -S windows -B windows/.build-x64 -DCMAKE_BUILD_TYPE=Release -DANYMOON_VERSION=2.0.43
+cmake -G Ninja -S windows -B windows/.build-x64 -DCMAKE_BUILD_TYPE=Release -DANYMOON_VERSION=2.0.44
 cmake --build windows/.build-x64 --target AnyMoon sync_web --parallel
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" windows\installer\AnyMoon.iss
 ```
@@ -82,12 +82,12 @@ cmake --build windows/.build-x64 --target AnyMoon sync_web --parallel
 - **پشتیبانی از سرور شخصی:** آدرس سرور پیش‌فرض در تنظیمات نمایش داده نمی‌شود؛ هر کاربری می‌تواند آدرس `wss://...` سرور خودش را وارد و **`Save`** کند یا با دکمه **`Default`** به پیش‌فرض برگردد.
 - **آپدیت خودکار هوشمند و اینستالر استاندارد (Inno Setup):** بررسی و به‌روزرسانی خودکار حتی هنگام باز بودن برنامه (در حالت بیکار) و باز شدن مجدد، دارای `unins000.exe` مستقل و حذف کامل هنگام Uninstall.
 
-### دانلود نسخه آماده (`v2.0.43` — ویندوز، لینوکس، مک و سرور)
-آخرین نسخه (`v2.0.43`) را از صفحه [Releases](https://github.com/mahdiarsh/anymoon/releases/latest) دانلود کنید:
+### دانلود نسخه آماده (`v2.0.44` — ویندوز، لینوکس، مک و سرور)
+آخرین نسخه (`v2.0.44`) را از صفحه [Releases](https://github.com/mahdiarsh/anymoon/releases/latest) دانلود کنید:
 - **ویندوز ۶۴ بیتی:** `AnyMoon-Setup.exe` (نصاب پیشنهادی) یا `AnyMoon-windows-x64-portable.zip` (پرتابل)
 - **لینوکس ۶۴ بیتی:** `AnyMoon-linux-x64.tar.gz`
-- **مک (Apple Silicon arm64):** `AnyMoon-macos-2.0.43-arm64.dmg` یا `.zip`
-- **سرور شخصی (Self-Hosted):** `AnyMoon-server-2.0.43.tar.gz` (و سورس کامل داخل پوشه `rendezvous-server/`)
+- **مک (Apple Silicon arm64):** `AnyMoon-macos-2.0.44-arm64.dmg` یا `.zip`
+- **سرور شخصی (Self-Hosted):** `AnyMoon-server-2.0.44.tar.gz` (و سورس کامل داخل پوشه `rendezvous-server/`)
 
 ### نصب سرور شخصی (لینوکس Ubuntu/Debian)
 می‌توانید سرور سبک سیگنالینگ را روی هر **پورت دلخواه** (بدون نیاز به `443` یا `8443`) بالا بیاورید:
@@ -107,7 +107,7 @@ wss://YOUR_DOMAIN:PORT/ws
 
 ### بیلد از سورس (ویندوز x64)
 ```powershell
-cmake -G Ninja -S windows -B windows/.build-x64 -DCMAKE_BUILD_TYPE=Release -DANYMOON_VERSION=2.0.43
+cmake -G Ninja -S windows -B windows/.build-x64 -DCMAKE_BUILD_TYPE=Release -DANYMOON_VERSION=2.0.44
 cmake --build windows/.build-x64 --target AnyMoon sync_web --parallel
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" windows\installer\AnyMoon.iss
 ```

@@ -241,6 +241,21 @@ void panel(const wchar_t* params) {
     ShellExecuteW(nullptr, L"open", app.c_str(), fullParams.c_str(), nullptr, SW_SHOWNORMAL);
 }
 
+void closeOpenPanelWindows() {
+    EnumWindows([](HWND hwnd, LPARAM) -> BOOL {
+        wchar_t cls[64]{};
+        if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0) {
+            if (wcscmp(cls, L"AnyMoon.NativePanel") == 0 ||
+                wcscmp(cls, L"AnyMoon.PortPopover") == 0 ||
+                wcscmp(cls, L"AnyMoon.VddDialog") == 0 ||
+                wcscmp(cls, L"AnyMoon.ModernAlert") == 0) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+        return TRUE;
+    }, 0);
+}
+
 LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
     if (taskbarCreatedMsg && msg == taskbarCreatedMsg) {
         Shell_NotifyIconW(NIM_ADD, &icon);
@@ -279,11 +294,15 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         DestroyMenu(menu);
         if (choice == 1) panel();
         if (choice == 3) panel(L"--check-updates");
-        if (choice == 2 && IsWindow(window)) DestroyWindow(window);
+        if (choice == 2) {
+            closeOpenPanelWindows();
+            if (IsWindow(window)) DestroyWindow(window);
+        }
         return 0;
     }
     if (msg == WM_DESTROY) {
         quitting = true;
+        closeOpenPanelWindows();
         if (stopEvent) SetEvent(stopEvent);
         Shell_NotifyIconW(NIM_DELETE, &icon);
         PostQuitMessage(0);
