@@ -3,7 +3,10 @@ const DEVICE_ID_STORAGE_KEY = 'anymoon.portal.lastDeviceId';
 const RECENTS_STORAGE_KEY = 'anymoon.portal.recents';
 const FAVORITES_STORAGE_KEY = 'anymoon.portal.favorites';
 const FAV_ONLY_STORAGE_KEY = 'anymoon.portal.favOnly';
-const ICE_DIRECT_TIMEOUT_MS = 15000;
+const SAVED_PINS_STORAGE_KEY = 'anymoon.portal.savedPins';
+const ICE_DIRECT_TIMEOUT_MS = 6500;
+const MEDIA_WATCH_TIMEOUT_MS = 6000;
+const TUNNEL_FIRST_FRAME_TIMEOUT_MS = 8500;
 
 const $ = (id) => document.getElementById(id);
 
@@ -23,6 +26,30 @@ function saveJson(key, val) {
 let recents = loadJson(RECENTS_STORAGE_KEY, []);
 let favorites = new Set(loadJson(FAVORITES_STORAGE_KEY, []));
 let favOnly = loadJson(FAV_ONLY_STORAGE_KEY, false) === true;
+let savedPins = loadJson(SAVED_PINS_STORAGE_KEY, {});
+if (!savedPins || typeof savedPins !== 'object' || Array.isArray(savedPins)) savedPins = {};
+
+function getSavedPin(rawId) {
+  const digits = String(rawId || '').replace(/\D/g, '').slice(0, 9);
+  if (digits.length !== 9) return '';
+  return typeof savedPins[digits] === 'string' ? savedPins[digits] : '';
+}
+
+function setSavedPin(rawId, pin) {
+  const digits = String(rawId || '').replace(/\D/g, '').slice(0, 9);
+  if (digits.length !== 9) return;
+  const clean = String(pin || '').trim();
+  if (clean) savedPins[digits] = clean;
+  else delete savedPins[digits];
+  saveJson(SAVED_PINS_STORAGE_KEY, savedPins);
+}
+
+function clearSavedPin(rawId) {
+  const digits = String(rawId || '').replace(/\D/g, '').slice(0, 9);
+  if (digits.length !== 9 || !(digits in savedPins)) return;
+  delete savedPins[digits];
+  saveJson(SAVED_PINS_STORAGE_KEY, savedPins);
+}
 
 function formatDeviceId(raw) {
   const digits = String(raw || '').replace(/\D/g, '').slice(0, 9);
@@ -160,6 +187,30 @@ function syncTargetTitle(raw) {
   }
 }
 
+function syncSavedPinForCurrentId() {
+  const pinEl = $('pinInput');
+  const chkEl = $('rememberPinChk');
+  if (!pinEl) return '';
+  const saved = getSavedPin(deviceIdInput.value);
+  if (saved) {
+    pinEl.value = saved;
+    if (chkEl) chkEl.checked = true;
+  } else {
+    pinEl.value = '';
+    if (chkEl) chkEl.checked = false;
+  }
+  return saved;
+}
+
+function focusPinInput(selectAll = false) {
+  const pinEl = $('pinInput');
+  if (!pinEl || $('viewerStage')?.hidden === false) return;
+  try {
+    pinEl.focus();
+    if (selectAll && pinEl.value) pinEl.select();
+  } catch {}
+}
+
 try {
   const hashMatch = (location.hash || '').match(/id=([\d-]{9,11})/);
   if (hashMatch) {
@@ -176,9 +227,15 @@ try {
   }
 } catch {}
 
+syncSavedPinForCurrentId();
+setTimeout(() => focusPinInput(false), 60);
+
 deviceIdInput.addEventListener('input', () => {
   deviceIdInput.value = formatDeviceId(deviceIdInput.value);
   syncTargetTitle(deviceIdInput.value);
+  if (deviceIdInput.value.replace(/\D/g, '').length === 9) {
+    syncSavedPinForCurrentId();
+  }
 });
 
 // --- WebCrypto HMAC-SHA256 for Zero-Plaintext PIN Challenge-Response ---
@@ -202,13 +259,87 @@ let dc = null;
 let sessionId = null;
 let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
 let iceTimer = null;
+let mediaWatchTimer = null;
+let tunnelWatchTimer = null;
 let statsTimer = null;
+let hasDecodedVideoFrame = false;
+let sessionReconnectTimer = null;
+let sessionReconnectDeadline = 0;
+let lastConnectedDeviceId = '';
+let lastConnectedPin = '';
+let intentionalClose = false;
+
+function clearSessionReconnect() {
+  if (sessionReconnectTimer) {
+    clearTimeout(sessionReconnectTimer);
+    sessionReconnectTimer = null;
+  }
+  sessionReconnectDeadline = 0;
+}
+
+function showStageLoader(title = 'Connecting to remote screen…', sub = 'Preparing encrypted video stream…') {
+  const el = $('stageLoader');
+  if (!el) return;
+  const t = $('stageLoaderTitle');
+  const s = $('stageLoaderSub');
+  if (t) t.textContent = title;
+  if (s) s.textContent = sub;
+  el.classList.remove('is-hidden');
+}
+
+function hideStageLoader() {
+  const el = $('stageLoader');
+  if (el) el.classList.add('is-hidden');
+}
 let availableDisplays = [];
 let selectedDisplayId = null;
 let pointerSeq = 1;
 let inputBound = false;
 let controlEnabled = true;
 let clipboardSyncEnabled = true;
+let pendingRemoteClipboard = null;
+
+function fallbackExecCopy(text) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function writeLocalClipboard(text) {
+  if (!clipboardSyncEnabled || typeof text !== 'string' || !text.length) return;
+  pendingRemoteClipboard = text;
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(() => {
+      if (pendingRemoteClipboard === text) pendingRemoteClipboard = null;
+    }).catch(() => {
+      if (fallbackExecCopy(text) && pendingRemoteClipboard === text) {
+        pendingRemoteClipboard = null;
+      }
+    });
+  } else if (fallbackExecCopy(text)) {
+    pendingRemoteClipboard = null;
+  }
+}
+
+function flushPendingLocalClipboard() {
+  if (!pendingRemoteClipboard || !clipboardSyncEnabled) return;
+  const text = pendingRemoteClipboard;
+  writeLocalClipboard(text);
+}
 let targetFps = 60;
 let tunnelActive = false;
 let tunnelInputBound = false;
@@ -252,7 +383,7 @@ function bindTunnelInputOnce() {
   let lastMove = 0;
   img.addEventListener('pointermove', (ev) => {
     const now = performance.now();
-    if (now - lastMove < 35) return;
+    if (now - lastMove < 16) return;
     lastMove = now;
     const pt = normalizedTunnelPoint(ev);
     if (pt) sendTunnelInput({ kind: 'pointer', action: 'move', x: pt.x, y: pt.y, button: 0 });
@@ -286,6 +417,11 @@ function bindTunnelInputOnce() {
 function activateReverseTunnel(displayId) {
   if (!ws || ws.readyState !== WebSocket.OPEN || !sessionId) return false;
   clearTimeout(iceTimer);
+  clearTimeout(mediaWatchTimer);
+  clearTimeout(tunnelWatchTimer);
+  iceTimer = null;
+  mediaWatchTimer = null;
+  tunnelWatchTimer = null;
   if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
   if (dc) { try { dc.close(); } catch {} dc = null; }
   if (pc) { try { pc.close(); } catch {} pc = null; }
@@ -296,14 +432,21 @@ function activateReverseTunnel(displayId) {
   $('remoteVideo').hidden = true;
   $('tunnelImg').hidden = false;
   $('viewerStage').hidden = false;
-  $('hudPeerInfo').textContent = 'Connected';
+  showStageLoader('Connecting to remote screen…', 'Establishing secure encrypted stream…');
+  $('hudPeerInfo').textContent = 'Connecting…';
   bindTunnelInputOnce();
   ws.send(JSON.stringify({
     type: 'tunnel_start',
     sessionId,
     displayId: selectedDisplayId,
-    fps: 12,
+    fps: 20,
   }));
+  const expectedSession = sessionId;
+  tunnelWatchTimer = setTimeout(() => {
+    if (!tunnelActive || tunnelFrameCount > 0 || sessionId !== expectedSession) return;
+    setStatus('error', 'Connection Timed Out', 'The destination PC did not send video frames. Please click Connect to try again.');
+    cleanupSession(true);
+  }, TUNNEL_FIRST_FRAME_TIMEOUT_MS);
   return true;
 }
 
@@ -316,6 +459,22 @@ function sendInput(obj) {
 
 function sendKeyCombo(codes) {
   if (!controlEnabled) return;
+  if (tunnelActive) {
+    const vkMap = {
+      ControlLeft: 0x11,
+      AltLeft: 0x12,
+      ShiftLeft: 0x10,
+      Delete: 0x2E,
+      Tab: 0x09,
+      Escape: 0x1B,
+      MetaLeft: 0x5B,
+      KeyL: 0x4C,
+    };
+    const vks = codes.map((c) => vkMap[c]).filter(Boolean);
+    for (const vk of vks) sendTunnelInput({ kind: 'key', action: 'down', vk });
+    for (let i = vks.length - 1; i >= 0; --i) sendTunnelInput({ kind: 'key', action: 'up', vk: vks[i] });
+    return;
+  }
   for (const code of codes) sendInput({ type: 'key', action: 'down', code });
   for (let i = codes.length - 1; i >= 0; --i) sendInput({ type: 'key', action: 'up', code: codes[i] });
 }
@@ -382,21 +541,61 @@ function bindRemoteInput() {
     sendInput({ type: 'wheel', x: pt.x, y: pt.y, dx: ev.deltaX, dy: ev.deltaY });
   }, { passive: false });
 
+  window.addEventListener('pointerup', () => {
+    flushPendingLocalClipboard();
+  });
+
   window.addEventListener('keydown', (ev) => {
     if ($('viewerStage').hidden) return;
     if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA')) return;
+    // Bidirectional Paste (Source -> Destination): read source clipboard inside the Ctrl+V user gesture
+    if (clipboardSyncEnabled && (ev.ctrlKey || ev.metaKey) && ev.code === 'KeyV') {
+      ev.preventDefault();
+      const sendFallbackCtrlV = () => {
+        if (tunnelActive) {
+          sendTunnelInput({ kind: 'key', action: 'down', vk: 0x56 });
+          sendTunnelInput({ kind: 'key', action: 'up', vk: 0x56 });
+        } else {
+          sendInput({ type: 'key', action: 'down', code: 'KeyV' });
+          sendInput({ type: 'key', action: 'up', code: 'KeyV' });
+        }
+      };
+      if (navigator.clipboard?.readText) {
+        navigator.clipboard.readText().then((text) => {
+          if (text && text.length > 0) {
+            if (tunnelActive) {
+              sendTunnelInput({ kind: 'clipboard', text });
+            } else {
+              sendInput({ type: 'clipboard', text });
+            }
+          } else {
+            sendFallbackCtrlV();
+          }
+        }).catch(() => {
+          sendFallbackCtrlV();
+        });
+      } else {
+        sendFallbackCtrlV();
+      }
+      return;
+    }
     ev.preventDefault();
     sendInput({ type: 'key', action: 'down', code: ev.code });
   });
 
   window.addEventListener('keyup', (ev) => {
+    flushPendingLocalClipboard();
     if ($('viewerStage').hidden) return;
     if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA')) return;
+    if (clipboardSyncEnabled && (ev.ctrlKey || ev.metaKey) && ev.code === 'KeyV') {
+      ev.preventDefault();
+      return;
+    }
     ev.preventDefault();
     sendInput({ type: 'key', action: 'up', code: ev.code });
   });
 
-  // Clipboard sync: pasting text into the viewer types/pastes it on the remote PC
+  // Clipboard sync: pasting text into the viewer writes directly to the remote Windows clipboard and pastes via Ctrl+V!
   window.addEventListener('paste', (ev) => {
     if ($('viewerStage').hidden || !clipboardSyncEnabled) return;
     if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA')) return;
@@ -404,9 +603,9 @@ function bindRemoteInput() {
     if (text) {
       ev.preventDefault();
       if (tunnelActive) {
-        sendTunnelInput({ kind: 'text', text });
+        sendTunnelInput({ kind: 'clipboard', text });
       } else {
-        sendInput({ type: 'text', text });
+        sendInput({ type: 'clipboard', text });
       }
     }
   });
@@ -441,13 +640,15 @@ function renderDisplaySwitcher(displays, activeId) {
 
 function switchDisplay(displayId) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  showStageLoader('Switching display…', 'Loading selected monitor…');
   if (tunnelActive && sessionId) {
     selectedDisplayId = displayId;
+    tunnelFrameCount = 0;
     ws.send(JSON.stringify({
       type: 'tunnel_start',
       sessionId,
       displayId,
-      fps: 10,
+      fps: 20,
     }));
     return;
   }
@@ -500,11 +701,16 @@ function setStatus(kind, title, detail = '', diag = '') {
   }
 }
 
-function cleanupSession(closeWs = false) {
+function cleanupSession(closeWs = false, keepStage = false) {
   clearTimeout(iceTimer);
+  clearTimeout(mediaWatchTimer);
+  clearTimeout(tunnelWatchTimer);
   clearInterval(statsTimer);
   iceTimer = null;
+  mediaWatchTimer = null;
+  tunnelWatchTimer = null;
   statsTimer = null;
+  hasDecodedVideoFrame = false;
   if (dc) {
     try { dc.close(); } catch {}
     dc = null;
@@ -525,12 +731,15 @@ function cleanupSession(closeWs = false) {
     try { ws.close(); } catch {}
     ws = null;
   }
-  $('viewerStage').hidden = true;
+  if (!keepStage) {
+    disableMicrophone(true);
+    $('viewerStage').hidden = true;
+    $('connectBtn').disabled = false;
+    $('disconnectBtn').hidden = true;
+  }
   $('remoteVideo').srcObject = null;
   $('remoteVideo').hidden = false;
   if ($('tunnelImg')) { $('tunnelImg').hidden = true; $('tunnelImg').removeAttribute('src'); }
-  $('connectBtn').disabled = false;
-  $('disconnectBtn').hidden = true;
 }
 
 async function inspectP2PStats() {
@@ -555,6 +764,12 @@ async function inspectP2PStats() {
       }
     }
     const kb = (rxBytes / 1024).toFixed(0);
+    if (decFrames > 0 || (frameW > 0 && frameH > 0)) {
+      hasDecodedVideoFrame = true;
+      clearTimeout(mediaWatchTimer);
+      mediaWatchTimer = null;
+      hideStageLoader();
+    }
     const resStr = frameW && frameH ? ` ${frameW}x${frameH}` : '';
     const codecStr = codecMime ? ` ${codecMime.replace(/^video\//i, '')}` : '';
     const mediaStr = ` | rx=${kb}KB dec=${decFrames}f${resStr}${codecStr}`;
@@ -578,8 +793,9 @@ async function startWebRTC(displays) {
   pc = new RTCPeerConnection({ iceServers: stunOnly, iceTransportPolicy: 'all' });
 
   const vtx = pc.addTransceiver('video', { direction: 'recvonly' });
-  if (vtx.receiver && 'playoutDelayHint' in vtx.receiver) {
-    vtx.receiver.playoutDelayHint = 0;
+  if (vtx.receiver) {
+    if ('playoutDelayHint' in vtx.receiver) vtx.receiver.playoutDelayHint = 0;
+    if ('jitterBufferTarget' in vtx.receiver) vtx.receiver.jitterBufferTarget = 0;
   }
   if (typeof RTCRtpReceiver !== 'undefined' && RTCRtpReceiver.getCapabilities && vtx.setCodecPreferences) {
     const caps = RTCRtpReceiver.getCapabilities('video')?.codecs || [];
@@ -595,8 +811,13 @@ async function startWebRTC(displays) {
     if (typeof ev.data !== 'string' || ev.data[0] !== '{') return;
     try {
       const msg = JSON.parse(ev.data);
-      if (clipboardSyncEnabled && msg.type === 'clipboard' && typeof msg.text === 'string' && navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(msg.text).catch(() => {});
+      if (clipboardSyncEnabled && msg.type === 'clipboard' && typeof msg.text === 'string') {
+        writeLocalClipboard(msg.text);
+      } else if (msg.type === 'peer_disconnected' && msg.reason === 'host_disconnect') {
+        intentionalClose = true;
+        clearSessionReconnect();
+        setStatus('error', 'Host Disconnected', 'The remote user ended this session.');
+        closeViewerWindow();
       } else if (msg.type === 'cursorShape' || msg.type === 'cursor-shape' || msg.type === 'cursor') {
         const video = $('remoteVideo');
         if (video && typeof msg.shape === 'string') {
@@ -608,6 +829,9 @@ async function startWebRTC(displays) {
   bindRemoteInput();
 
   const remoteStream = new MediaStream();
+  hasDecodedVideoFrame = false;
+  $('viewerStage').hidden = false;
+  showStageLoader('Connecting to remote screen…', 'Negotiating video stream…');
   pc.ontrack = (ev) => {
     const video = $('remoteVideo');
     if (video.srcObject !== remoteStream) {
@@ -616,6 +840,16 @@ async function startWebRTC(displays) {
     if (!remoteStream.getTracks().some((t) => t.id === ev.track.id)) {
       remoteStream.addTrack(ev.track);
     }
+    const onVideoReady = () => {
+      if (video.videoWidth > 0) {
+        hasDecodedVideoFrame = true;
+        clearTimeout(mediaWatchTimer);
+        mediaWatchTimer = null;
+        hideStageLoader();
+      }
+    };
+    video.onloadeddata = onVideoReady;
+    video.onplaying = onVideoReady;
     video.play().catch(() => {});
   };
 
@@ -630,42 +864,62 @@ async function startWebRTC(displays) {
     }));
   };
 
+  const triggerP2PFallback = (reasonState) => {
+    clearTimeout(iceTimer);
+    clearTimeout(mediaWatchTimer);
+    iceTimer = null;
+    mediaWatchTimer = null;
+    if (!activateReverseTunnel(selectedDisplayId)) {
+      setStatus(
+        'error',
+        'Direct P2P Connection Failed',
+        'Direct P2P connection failed due to Symmetric NAT / UDP blocked on one or both networks.',
+        `ICE state: ${reasonState} | Configured STUN: ${stunOnly.map((s) => s.urls).join(', ')}`
+      );
+      cleanupSession(false);
+    }
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (!pc) return;
+    if (pc.connectionState === 'failed') {
+      triggerP2PFallback('dtls-failed');
+    }
+  };
+
   pc.oniceconnectionstatechange = () => {
     if (!pc) return;
     const state = pc.iceConnectionState;
     if (state === 'connected' || state === 'completed') {
       clearTimeout(iceTimer);
+      iceTimer = null;
       setStatus('connected', 'Direct P2P Connected', 'Media is streaming directly peer-to-peer over UDP.');
       $('viewerStage').hidden = false;
       inspectP2PStats();
-      statsTimer = setInterval(inspectP2PStats, 2000);
-    } else if (state === 'failed') {
-      clearTimeout(iceTimer);
-      if (!activateReverseTunnel(selectedDisplayId)) {
-        setStatus(
-          'error',
-          'Direct P2P Connection Failed',
-          'Direct P2P connection failed due to Symmetric NAT / UDP blocked on one or both networks.',
-          `ICE state: failed | Configured STUN: ${stunOnly.map((s) => s.urls).join(', ')}`
-        );
-        cleanupSession(false);
+      if (!statsTimer) statsTimer = setInterval(inspectP2PStats, 2000);
+      if (!hasDecodedVideoFrame) {
+        showStageLoader('Loading remote desktop…', 'Waiting for first video frame…');
       }
+      // Watchdog: if ICE connected but DTLS/video never delivers frames within 6s, auto-switch to Reverse Tunnel
+      if (!hasDecodedVideoFrame && !mediaWatchTimer) {
+        mediaWatchTimer = setTimeout(() => {
+          const v = $('remoteVideo');
+          if (!pc || tunnelActive) return;
+          if (!hasDecodedVideoFrame && (!v || v.videoWidth === 0)) {
+            triggerP2PFallback('no-media-frames');
+          }
+        }, MEDIA_WATCH_TIMEOUT_MS);
+      }
+    } else if (state === 'failed') {
+      triggerP2PFallback('failed');
     }
   };
 
   iceTimer = setTimeout(() => {
     if (pc && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
-      if (!activateReverseTunnel(selectedDisplayId)) {
-        setStatus(
-          'error',
-          'Direct P2P Timed Out',
-          'Direct P2P connection failed due to Symmetric NAT / UDP blocked on one or both networks.',
-          `ICE state: ${pc.iceConnectionState}`
-        );
-        cleanupSession(false);
-      }
+      triggerP2PFallback(pc.iceConnectionState);
     }
-  }, 15000);
+  }, ICE_DIRECT_TIMEOUT_MS);
 
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
@@ -699,8 +953,45 @@ async function startWebRTC(displays) {
 }
 
 function closeViewerWindow() {
-  cleanupSession(true);
+  intentionalClose = true;
+  clearSessionReconnect();
+  if (isRecordingActive()) {
+    stopRecording(true);
+    cleanupSession(true, false);
+    setTimeout(() => { try { window.close(); } catch {} }, 600);
+    return;
+  }
+  cleanupSession(true, false);
   try { window.close(); } catch {}
+}
+
+function scheduleSessionSwitchReconnect() {
+  if (intentionalClose || !lastConnectedDeviceId) return false;
+  const now = Date.now();
+  if (!sessionReconnectDeadline) {
+    sessionReconnectDeadline = now + 25000;
+  }
+  if (now >= sessionReconnectDeadline) {
+    clearSessionReconnect();
+    return false;
+  }
+  clearAuthTimer();
+  cleanupSession(true, true);
+  $('viewerStage').hidden = false;
+  showStageLoader('Switching Windows session…', 'Reconnecting automatically to unlocked desktop…');
+  $('hudPeerInfo').textContent = 'Reconnecting…';
+  if (sessionReconnectTimer) clearTimeout(sessionReconnectTimer);
+  sessionReconnectTimer = setTimeout(() => {
+    sessionReconnectTimer = null;
+    if (intentionalClose || Date.now() >= sessionReconnectDeadline) {
+      clearSessionReconnect();
+      setStatus('error', 'Host Disconnected', 'The destination PC did not come back online.');
+      cleanupSession(true, false);
+      return;
+    }
+    connectToHost(lastConnectedDeviceId, lastConnectedPin, 0, true);
+  }, 1000);
+  return true;
 }
 
 let authTimer = null;
@@ -712,21 +1003,29 @@ function clearAuthTimer() {
   }
 }
 
-function connectToHost(deviceId, pin) {
+function connectToHost(deviceId, pin, retryAttempt = 0, isSessionReconnect = false, usedSavedPin = false) {
+  if (!isSessionReconnect) {
+    intentionalClose = false;
+    clearSessionReconnect();
+  }
   clearAuthTimer();
-  cleanupSession(true);
+  cleanupSession(true, isSessionReconnect);
   const formatted = formatDeviceId(deviceId);
   syncTargetTitle(formatted);
-  // Keep "Connect with PIN" enabled so if nobody is at the destination PC,
-  // the source user can type the PIN and log in immediately!
+  // Keep "Connect with Password" enabled so if nobody is at the destination PC,
+  // the source user can type the password and log in immediately!
   $('connectBtn').disabled = false;
-  $('connectBtn').textContent = 'Connect with PIN';
+  $('connectBtn').textContent = 'Connect with Password';
   $('disconnectBtn').hidden = false;
   const trimmedPin = String(pin || '').trim();
-  if (trimmedPin) {
-    setStatus('connecting', 'Connecting…', 'Opening encrypted channel to the destination PC…');
+  if (isSessionReconnect) {
+    $('viewerStage').hidden = false;
+    showStageLoader('Switching Windows session…', 'Reconnecting automatically to unlocked desktop…');
+  } else if (trimmedPin) {
+    setStatus('connecting', retryAttempt > 0 ? 'Retrying connection…' : 'Connecting…', usedSavedPin ? 'Signing in with saved password…' : 'Opening encrypted channel to the destination PC…');
   } else {
-    setStatus('connecting', 'Waiting for Accept…', 'A popup was sent to the destination PC. You can also enter the Access PIN below.');
+    setStatus('connecting', retryAttempt > 0 ? 'Retrying…' : 'Waiting for Accept…', 'A popup was sent to the destination PC. You can also type the password below.');
+    focusPinInput(false);
   }
 
   let authDone = false;
@@ -737,10 +1036,24 @@ function connectToHost(deviceId, pin) {
 
   authTimer = setTimeout(() => {
     if (ws !== myWs || authDone || hadError) return;
+    if (isSessionReconnect && scheduleSessionSwitchReconnect()) {
+      hadError = true;
+      return;
+    }
+    if (retryAttempt < 1) {
+      // Transient stale-socket blip on host: retry automatically once before showing timeout
+      hadError = true;
+      setStatus('connecting', 'Reconnecting…', 'Destination PC did not respond yet — retrying automatically…');
+      cleanupSession(true);
+      setTimeout(() => {
+        connectToHost(deviceId, $('pinInput').value, retryAttempt + 1, false, usedSavedPin);
+      }, 1200);
+      return;
+    }
     hadError = true;
-    setStatus('error', 'Authentication Timed Out', 'The destination PC did not respond to the PIN verification request.');
+    setStatus('error', 'Connection Timed Out', 'The destination PC did not respond. Please ensure AnyMoon is online on the remote PC and click Connect again.');
     cleanupSession(true);
-  }, 15000);
+  }, isSessionReconnect ? 5000 : 7500);
 
   ws.onopen = () => {
     $('wsDot').classList.add('online');
@@ -751,6 +1064,7 @@ function connectToHost(deviceId, pin) {
     clearAuthTimer();
     if (ws === myWs && !authDone && !hadError) {
       hadError = true;
+      if (isSessionReconnect && scheduleSessionSwitchReconnect()) return;
       setStatus('error', 'Connection Closed', 'Signaling connection closed before authentication completed.');
       cleanupSession(true);
     }
@@ -759,6 +1073,7 @@ function connectToHost(deviceId, pin) {
   ws.onerror = () => {
     clearAuthTimer();
     hadError = true;
+    if (isSessionReconnect && scheduleSessionSwitchReconnect()) return;
     setStatus('error', 'Rendezvous Server Unreachable', 'Could not open encrypted WebSocket connection to the signaling server.');
     cleanupSession(true);
   };
@@ -785,7 +1100,7 @@ function connectToHost(deviceId, pin) {
       }));
     } else if (msg.type === 'auth_challenge') {
       sessionId = msg.sessionId;
-      const pinVal = $('pinInput').value.trim();
+      const pinVal = (isSessionReconnect && lastConnectedPin) ? lastConnectedPin : $('pinInput').value.trim();
       if (msg.pinRequired && !pinVal) {
         clearAuthTimer();
         setStatus('connecting', 'Waiting for Accept…', `A popup was sent to ${msg.hostName || 'the host'}. If nobody is there, enter the Access PIN below.`);
@@ -806,15 +1121,58 @@ function connectToHost(deviceId, pin) {
     } else if (msg.type === 'auth_result') {
       clearAuthTimer();
       authDone = true;
+      const usedPin = (isSessionReconnect && lastConnectedPin) ? lastConnectedPin : $('pinInput').value.trim();
       if (!msg.ok) {
+        clearSessionReconnect();
         hadError = true;
-        setStatus('error', 'Authentication Failed', msg.message || 'Invalid Access PIN.');
+        if (usedPin) {
+          // Saved or typed password was rejected (e.g. password changed on destination PC):
+          // forget the stale saved password and prompt cleanly with focus in the password box.
+          clearSavedPin(deviceId);
+          $('pinInput').value = '';
+          setStatus(
+            'error',
+            usedSavedPin ? 'Password Changed' : 'Invalid Password',
+            usedSavedPin
+              ? 'The saved password for this PC is no longer valid. Please enter the new password below.'
+              : (msg.message || 'Invalid password. Please enter the correct password below.')
+          );
+        } else {
+          setStatus('error', 'Authentication Failed', msg.message || 'Connection declined by host.');
+        }
         cleanupSession(true);
+        focusPinInput(false);
         return;
       }
-      await startWebRTC(msg.displays);
+      clearSessionReconnect();
+      lastConnectedDeviceId = deviceId;
+      lastConnectedPin = usedPin;
+      if (!isSessionReconnect) {
+        if ($('rememberPinChk')?.checked && usedPin) {
+          setSavedPin(deviceId, usedPin);
+        } else if (!$('rememberPinChk')?.checked) {
+          clearSavedPin(deviceId);
+        }
+      }
+      try {
+        await startWebRTC(msg.displays);
+      } catch (err) {
+        if (!activateReverseTunnel(selectedDisplayId)) {
+          hadError = true;
+          setStatus('error', 'Connection Error', err?.message || 'Failed to initialize video connection.');
+          cleanupSession(true);
+        }
+      }
     } else if (msg.type === 'sdp_answer' && pc) {
-      await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      try {
+        await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      } catch (err) {
+        if (!activateReverseTunnel(selectedDisplayId)) {
+          setStatus('error', 'Negotiation Error', 'Failed to apply remote SDP answer.');
+          cleanupSession(false);
+        }
+        return;
+      }
       if (msg.srflx) {
         $('iceDiag').hidden = false;
         $('iceDiag').textContent = `Host reflexive UDP endpoint: ${msg.srflx} (punching hole…)`;
@@ -827,8 +1185,12 @@ function connectToHost(deviceId, pin) {
           sdpMLineIndex: msg.sdpMLineIndex ?? 0,
         }).catch(() => {});
       }
+    } else if (msg.type === 'tunnel_clipboard' && typeof msg.text === 'string') {
+      writeLocalClipboard(msg.text);
     } else if (msg.type === 'tunnel_frame' && msg.data) {
       if (!tunnelActive) return;
+      clearTimeout(tunnelWatchTimer);
+      tunnelWatchTimer = null;
       const img = $('tunnelImg');
       if (img) {
         img.src = `data:image/jpeg;base64,${msg.data}`;
@@ -836,13 +1198,27 @@ function connectToHost(deviceId, pin) {
       }
       $('remoteVideo').hidden = true;
       $('viewerStage').hidden = false;
+      hideStageLoader();
       tunnelFrameCount++;
       $('hudPeerInfo').textContent = `Connected • ${msg.w || '?'}×${msg.h || '?'}`;
     } else if (msg.type === 'peer_disconnected') {
+      // During Windows Lock Screen unlock / session transfer (Session 1 -> Session 2),
+      // the Windows Service briefly restarts the host in the newly unlocked session ("host_offline").
+      // Keep the viewer open with a loading overlay and reconnect seamlessly instead of closing!
+      if (msg.reason === 'host_offline' && authDone && !intentionalClose && scheduleSessionSwitchReconnect()) {
+        hadError = true;
+        return;
+      }
+      clearSessionReconnect();
       setStatus('error', 'Host Disconnected', `Session ended (${msg.reason || 'peer_closed'}).`);
       closeViewerWindow();
     } else if (msg.type === 'error') {
       if (msg.code === 'SESSION_NOT_FOUND' && !sessionId) return;
+      if (isSessionReconnect && msg.code === 'DEVICE_OFFLINE' && scheduleSessionSwitchReconnect()) {
+        hadError = true;
+        return;
+      }
+      clearSessionReconnect();
       setStatus('error', msg.code || 'Connection Error', msg.message || 'Signaling error occurred.');
       cleanupSession(true);
     }
@@ -862,10 +1238,18 @@ $('wanForm').addEventListener('submit', (e) => {
 });
 
 // Auto-connect immediately when opened from the desktop app with #id=XXX-XXX-XXX
-// so the destination PC gets the Accept/Decline popup right away without asking again!
+// Uses saved password automatically if remembered; otherwise sends Accept popup while focusing Password input.
 if (hasHashTarget && deviceIdInput.value.replace(/\D/g, '').length === 9) {
   setTimeout(() => {
-    connectToHost(deviceIdInput.value, $('pinInput').value);
+    const saved = getSavedPin(deviceIdInput.value);
+    if (saved) {
+      $('pinInput').value = saved;
+      if ($('rememberPinChk')) $('rememberPinChk').checked = true;
+      connectToHost(deviceIdInput.value, saved, 0, false, true);
+    } else {
+      focusPinInput(false);
+      connectToHost(deviceIdInput.value, '', 0, false, false);
+    }
   }, 150);
 }
 
@@ -903,6 +1287,13 @@ $('hudFullscreenBtn').addEventListener('click', () => {
   }
 });
 
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !$('viewerStage')?.hidden && !tunnelActive) {
+    const v = $('remoteVideo');
+    if (v && v.srcObject) v.play().catch(() => {});
+  }
+});
+
 document.addEventListener('fullscreenchange', () => {
   const icon = $('hudFullIcon');
   if (!icon) return;
@@ -913,9 +1304,15 @@ document.addEventListener('fullscreenchange', () => {
 
 $('hudCollapseBtn')?.addEventListener('click', () => {
   const content = $('hudContent');
-  if (!content) return;
+  const hud = $('viewerHud');
+  const btn = $('hudCollapseBtn');
+  if (!content || !btn) return;
   content.hidden = !content.hidden;
-  $('hudCollapseBtn').textContent = content.hidden ? '▸' : '▾';
+  const pinned = !content.hidden;
+  btn.classList.toggle('active', pinned);
+  btn.setAttribute('aria-pressed', String(pinned));
+  btn.title = pinned ? 'Pinned (click to hide toolbar)' : 'Show & pin toolbar';
+  if (hud) hud.classList.toggle('is-collapsed', !pinned);
 });
 
 $('hudControlBtn')?.addEventListener('click', () => {
@@ -949,14 +1346,18 @@ $('hudKeysBtn')?.addEventListener('click', (ev) => {
 document.querySelectorAll('#hudKeysMenu button[data-combo]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const combo = btn.dataset.combo;
-    const map = {
-      cad: ['ControlLeft', 'AltLeft', 'Delete'],
-      alttab: ['AltLeft', 'Tab'],
-      taskmgr: ['ControlLeft', 'ShiftLeft', 'Escape'],
-      win: ['MetaLeft'],
-      lock: ['MetaLeft', 'KeyL'],
-    };
-    if (map[combo]) sendKeyCombo(map[combo]);
+    if (combo === 'cad') {
+      if (tunnelActive) sendTunnelInput({ kind: 'sas' });
+      else sendInput({ type: 'sas' });
+    } else {
+      const map = {
+        alttab: ['AltLeft', 'Tab'],
+        taskmgr: ['ControlLeft', 'ShiftLeft', 'Escape'],
+        win: ['MetaLeft'],
+        lock: ['MetaLeft', 'KeyL'],
+      };
+      if (map[combo]) sendKeyCombo(map[combo]);
+    }
     const menu = $('hudKeysMenu');
     if (menu) menu.hidden = true;
   });
@@ -969,17 +1370,454 @@ document.addEventListener('click', (ev) => {
   }
 });
 
+let hudToastTimer = null;
+let lastSavedPath = '';
+function showHudToast(text, durationMs = 6500, savedPath = '') {
+  const el = $('hudToast');
+  const txt = $('hudToastText');
+  const openBtn = $('hudToastOpenBtn');
+  if (!el) return;
+  if (txt) txt.textContent = text;
+  else el.textContent = text;
+  lastSavedPath = savedPath || '';
+  if (openBtn) openBtn.hidden = !lastSavedPath;
+  el.hidden = false;
+  clearTimeout(hudToastTimer);
+  hudToastTimer = setTimeout(() => { el.hidden = true; }, durationMs);
+}
+
+$('hudToastOpenBtn')?.addEventListener('click', () => {
+  fetch('http://127.0.0.1:17581/api/recordings/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: lastSavedPath }),
+  }).catch(() => {});
+});
+
+function makeMediaTimestamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+async function saveMediaBlob(blob, filename) {
+  if (!blob || !blob.size) return;
+  // 1) Try saving directly into the user's configured Recordings Folder via local AnyMoon Host API
+  try {
+    const resp = await fetch('http://127.0.0.1:17581/api/recordings/save', {
+      method: 'POST',
+      headers: {
+        'Content-Type': blob.type || 'application/octet-stream',
+        'X-Recording-Filename': filename,
+      },
+      body: blob,
+    });
+    if (resp.ok) {
+      const data = await resp.json().catch(() => null);
+      if (data && data.ok && data.path) {
+        showHudToast(`✓ Saved: ${data.path}`, 7500, data.path);
+        return;
+      }
+    }
+  } catch {}
+  // 2) Fallback to browser download when local AnyMoon host is unavailable
+  try {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    showHudToast(`✓ Downloaded: ${filename}`, 6000, '');
+  } catch {}
+}
+
+let mediaRecorder = null;
+let recChunks = [];
+let recCanvas = null;
+let recCtx = null;
+let recRafId = 0;
+let recClockTimer = null;
+let recStartedAt = 0;
+let recCanvasStream = null;
+let recAudioCtx = null;
+let recAudioDest = null;
+let recMicSource = null;
+
+// --- Live Microphone (OFF by default; sends voice to destination PC + mixes into recordings) ---
+let micEnabled = false;
+let micStream = null;
+let micAudioCtx = null;
+let micSourceNode = null;
+let micProcNode = null;
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function sendMicPcm16(samplesInt16, sampleRate) {
+  if (!micEnabled || !samplesInt16 || !samplesInt16.length) return;
+  const bytes = new Uint8Array(samplesInt16.buffer, samplesInt16.byteOffset, samplesInt16.byteLength);
+  const b64 = bytesToBase64(bytes);
+  if (tunnelActive) {
+    if (ws && ws.readyState === WebSocket.OPEN && sessionId) {
+      try {
+        ws.send(JSON.stringify({ type: 'tunnel_input', sessionId, kind: 'mic_audio', rate: sampleRate, pcm: b64 }));
+      } catch {}
+    }
+  } else if (dc && dc.readyState === 'open') {
+    // Avoid saturating the DataChannel if network is briefly congested
+    if (dc.bufferedAmount < 65536) {
+      try {
+        dc.send(JSON.stringify({ type: 'mic_audio', rate: sampleRate, pcm: b64 }));
+      } catch {}
+    }
+  }
+}
+
+function updateMicUi(on) {
+  const btn = $('hudMicBtn');
+  const icon = $('hudMicIcon');
+  if (btn) {
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+    btn.title = on ? 'Microphone (ON — click to mute)' : 'Microphone (OFF — click to speak & record mic)';
+  }
+  if (icon) {
+    icon.innerHTML = on
+      ? '<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/>'
+      : '<line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/>';
+  }
+}
+
+function attachMicToRecordingMixer() {
+  if (!recAudioCtx || !recAudioDest || !micStream) return;
+  try {
+    if (recAudioCtx.state === 'suspended') {
+      recAudioCtx.resume().catch(() => {});
+    }
+    if (recMicSource) { recMicSource.disconnect(); recMicSource = null; }
+    recMicSource = recAudioCtx.createMediaStreamSource(micStream);
+    recMicSource.connect(recAudioDest);
+  } catch {}
+}
+
+function detachMicFromRecordingMixer() {
+  if (recMicSource) {
+    try { recMicSource.disconnect(); } catch {}
+    recMicSource = null;
+  }
+}
+
+function disableMicrophone(silent = false) {
+  const wasOn = micEnabled;
+  micEnabled = false;
+  detachMicFromRecordingMixer();
+  if (micProcNode) { try { micProcNode.disconnect(); } catch {} micProcNode = null; }
+  if (micSourceNode) { try { micSourceNode.disconnect(); } catch {} micSourceNode = null; }
+  if (micAudioCtx) { try { micAudioCtx.close(); } catch {} micAudioCtx = null; }
+  if (micStream) {
+    for (const t of micStream.getTracks()) {
+      t.onended = null;
+      try { t.stop(); } catch {}
+    }
+    micStream = null;
+  }
+  updateMicUi(false);
+  if (wasOn && !silent) showHudToast('Microphone muted', 2200, '');
+}
+
+async function acquireMicStream() {
+  // Avoid strict channelCount: 1 which triggers OverconstrainedError on stereo Realtek/USB mics
+  const attempts = [
+    { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false },
+    { audio: true, video: false },
+  ];
+  let lastErr = null;
+  for (const constraints of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      lastErr = err;
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        throw err;
+      }
+    }
+  }
+  if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+    const devs = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    const inputs = devs.filter((d) => d.kind === 'audioinput' && d.deviceId);
+    for (const dev of inputs) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: { deviceId: { ideal: dev.deviceId } },
+          video: false,
+        });
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+  }
+  throw lastErr || new Error('Microphone unavailable');
+}
+
+async function enableMicrophone() {
+  if (micEnabled) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showHudToast('Microphone requires HTTPS or a supported browser.', 4500, '');
+    return;
+  }
+  // If browser is still in 'prompt' state while fullscreen, exit fullscreen so the permission bubble is visible
+  try {
+    if (navigator.permissions?.query && document.fullscreenElement) {
+      const st = await navigator.permissions.query({ name: 'microphone' });
+      if (st && st.state === 'prompt') {
+        await document.exitFullscreen().catch(() => {});
+      }
+    }
+  } catch {}
+
+  try {
+    micStream = await acquireMicStream();
+  } catch (err) {
+    console.warn('[AnyMoon Mic]', err);
+    const name = err?.name || '';
+    const msg = String(err?.message || '');
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+      if (msg.toLowerCase().includes('system')) {
+        showHudToast('Windows blocked microphone access — allow Microphone in Windows Privacy Settings.', 6500, '');
+      } else {
+        showHudToast('Microphone blocked — click ⋮ (top-right) → Open in Chrome / Site settings → Allow Microphone.', 7000, '');
+      }
+    } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      showHudToast('No active microphone found on this PC (check Windows Sound input).', 5500, '');
+    } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+      showHudToast('Microphone is busy or blocked by another app / driver (NotReadableError).', 5500, '');
+    } else {
+      showHudToast(`Microphone error (${name || 'Error'}): ${msg || 'unable to access mic'}`, 5500, '');
+    }
+    return;
+  }
+
+  for (const t of micStream.getTracks()) {
+    t.onended = () => { if (micEnabled) disableMicrophone(false); };
+  }
+
+  micEnabled = true;
+  updateMicUi(true);
+  attachMicToRecordingMixer();
+
+  // Stream compact 16 kHz mono PCM16 to the remote PC speakers
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    micAudioCtx = new AudioCtx();
+    if (micAudioCtx.state === 'suspended') {
+      await micAudioCtx.resume().catch(() => {});
+    }
+    const srcRate = micAudioCtx.sampleRate || 48000;
+    const targetRate = 16000;
+    const ratio = srcRate / targetRate;
+    micSourceNode = micAudioCtx.createMediaStreamSource(micStream);
+    micProcNode = micAudioCtx.createScriptProcessor(2048, 1, 1);
+    const silentGain = micAudioCtx.createGain();
+    silentGain.gain.value = 0;
+    micProcNode.onaudioprocess = (ev) => {
+      if (!micEnabled) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      const outLen = Math.max(1, Math.floor(input.length / ratio));
+      const pcm16 = new Int16Array(outLen);
+      for (let i = 0; i < outLen; ++i) {
+        const s = Math.max(-1, Math.min(1, input[Math.min(input.length - 1, Math.floor(i * ratio))]));
+        pcm16[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7FFF);
+      }
+      sendMicPcm16(pcm16, targetRate);
+    };
+    micSourceNode.connect(micProcNode);
+    micProcNode.connect(silentGain);
+    silentGain.connect(micAudioCtx.destination);
+  } catch {}
+  showHudToast('Microphone ON (live voice + recording)', 2500, '');
+}
+
+$('hudMicBtn')?.addEventListener('click', () => {
+  if (micEnabled) disableMicrophone(false);
+  else enableMicrophone();
+});
+
+function isRecordingActive() {
+  return Boolean(mediaRecorder && mediaRecorder.state === 'recording');
+}
+
+function updateRecUi(recording) {
+  const btn = $('hudRecordBtn');
+  const timeEl = $('hudRecTime');
+  if (btn) {
+    btn.classList.toggle('is-recording', recording);
+    btn.title = recording ? 'Stop recording & save' : 'Record screen';
+  }
+  if (timeEl) {
+    timeEl.hidden = !recording;
+    if (!recording) timeEl.textContent = '00:00';
+  }
+}
+
+function startRecording() {
+  if (isRecordingActive()) return;
+  if (typeof MediaRecorder === 'undefined') {
+    showHudToast('Screen recording is not supported in this browser.');
+    return;
+  }
+  const video = $('remoteVideo');
+  const img = $('tunnelImg');
+  const srcW = (!tunnelActive && video && video.videoWidth) ? video.videoWidth
+             : (img && img.naturalWidth) ? img.naturalWidth : 1280;
+  const srcH = (!tunnelActive && video && video.videoHeight) ? video.videoHeight
+             : (img && img.naturalHeight) ? img.naturalHeight : 720;
+
+  recCanvas = document.createElement('canvas');
+  recCanvas.width = srcW;
+  recCanvas.height = srcH;
+  recCtx = recCanvas.getContext('2d');
+  if (!recCtx) return;
+
+  const drawFrame = () => {
+    if (!recCtx || !recCanvas) return;
+    const v = $('remoteVideo');
+    const im = $('tunnelImg');
+    if (!tunnelActive && v && !v.hidden && v.videoWidth > 0 && v.videoHeight > 0) {
+      if (recCanvas.width !== v.videoWidth || recCanvas.height !== v.videoHeight) {
+        recCanvas.width = v.videoWidth;
+        recCanvas.height = v.videoHeight;
+      }
+      recCtx.drawImage(v, 0, 0, recCanvas.width, recCanvas.height);
+    } else if (im && !im.hidden && im.naturalWidth > 0 && im.naturalHeight > 0) {
+      if (recCanvas.width !== im.naturalWidth || recCanvas.height !== im.naturalHeight) {
+        recCanvas.width = im.naturalWidth;
+        recCanvas.height = im.naturalHeight;
+      }
+      recCtx.drawImage(im, 0, 0, recCanvas.width, recCanvas.height);
+    }
+  };
+  drawFrame();
+  const loopDraw = () => {
+    drawFrame();
+    recRafId = requestAnimationFrame(loopDraw);
+  };
+  recRafId = requestAnimationFrame(loopDraw);
+
+  recCanvasStream = recCanvas.captureStream(60);
+  const tracks = [...recCanvasStream.getVideoTracks()];
+
+  // Mix remote system audio + live microphone (if enabled now or toggled ON mid-recording!)
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    recAudioCtx = new AudioCtx();
+    recAudioDest = recAudioCtx.createMediaStreamDestination();
+    if (video && video.srcObject && typeof video.srcObject.getAudioTracks === 'function') {
+      const remoteAudioTracks = video.srcObject.getAudioTracks().filter((t) => t.readyState === 'live');
+      if (remoteAudioTracks.length) {
+        const remSrc = recAudioCtx.createMediaStreamSource(new MediaStream(remoteAudioTracks));
+        remSrc.connect(recAudioDest);
+      }
+    }
+    if (micEnabled && micStream) {
+      attachMicToRecordingMixer();
+    }
+    const mixedAudio = recAudioDest.stream.getAudioTracks()[0];
+    if (mixedAudio) tracks.push(mixedAudio);
+  } catch {}
+
+  const combined = new MediaStream(tracks);
+  const mimeCandidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ];
+  const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+  recChunks = [];
+  try {
+    mediaRecorder = chosenMime
+      ? new MediaRecorder(combined, { mimeType: chosenMime, videoBitsPerSecond: 6_000_000 })
+      : new MediaRecorder(combined);
+  } catch {
+    if (recRafId) { cancelAnimationFrame(recRafId); recRafId = 0; }
+    showHudToast('Could not start recording.');
+    return;
+  }
+
+  const targetLabel = formatDeviceId(deviceIdInput.value) || 'remote';
+  mediaRecorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) recChunks.push(ev.data);
+  };
+  mediaRecorder.onstop = () => {
+    if (recRafId) { cancelAnimationFrame(recRafId); recRafId = 0; }
+    if (recClockTimer) { clearInterval(recClockTimer); recClockTimer = null; }
+    detachMicFromRecordingMixer();
+    if (recAudioCtx) { try { recAudioCtx.close(); } catch {} recAudioCtx = null; recAudioDest = null; }
+    if (recCanvasStream) {
+      for (const t of recCanvasStream.getTracks()) { try { t.stop(); } catch {} }
+      recCanvasStream = null;
+    }
+    const blob = new Blob(recChunks, { type: chosenMime || 'video/webm' });
+    recChunks = [];
+    mediaRecorder = null;
+    updateRecUi(false);
+    const filename = `anymoon-${targetLabel}-${makeMediaTimestamp()}.webm`;
+    saveMediaBlob(blob, filename);
+  };
+
+  mediaRecorder.start(500);
+  recStartedAt = Date.now();
+  updateRecUi(true);
+  showHudToast('Recording started…', 2200);
+  recClockTimer = setInterval(() => {
+    const sec = Math.floor((Date.now() - recStartedAt) / 1000);
+    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+    const ss = String(sec % 60).padStart(2, '0');
+    const timeEl = $('hudRecTime');
+    if (timeEl) timeEl.textContent = `${mm}:${ss}`;
+  }, 500);
+}
+
+function stopRecording(silent = false) {
+  if (!isRecordingActive()) return;
+  if (!silent) showHudToast('Saving recording…', 2500);
+  try { mediaRecorder.stop(); } catch {}
+}
+
+$('hudRecordBtn')?.addEventListener('click', () => {
+  if (isRecordingActive()) stopRecording(false);
+  else startRecording();
+});
+
 $('hudShotBtn')?.addEventListener('click', () => {
   const video = $('remoteVideo');
-  if (!video || !video.videoWidth || !video.videoHeight) return;
+  const img = $('tunnelImg');
+  let w = 0, h = 0, src = null;
+  if (!tunnelActive && video && !video.hidden && video.videoWidth > 0 && video.videoHeight > 0) {
+    w = video.videoWidth; h = video.videoHeight; src = video;
+  } else if (img && !img.hidden && img.naturalWidth > 0 && img.naturalHeight > 0) {
+    w = img.naturalWidth; h = img.naturalHeight; src = img;
+  }
+  if (!src) return;
   try {
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-    const a = document.createElement('a');
-    a.href = canvas.toDataURL('image/png');
-    a.download = `anymoon-${formatDeviceId(deviceIdInput.value) || 'shot'}-${Date.now()}.png`;
-    a.click();
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext('2d').drawImage(src, 0, 0, w, h);
+    const filename = `anymoon-${formatDeviceId(deviceIdInput.value) || 'shot'}-${makeMediaTimestamp()}.png`;
+    canvas.toBlob((blob) => {
+      if (blob) saveMediaBlob(blob, filename);
+    }, 'image/png');
   } catch {}
 });

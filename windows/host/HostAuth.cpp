@@ -154,7 +154,7 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
 }
 
 bool checkBodyLimit(const Req& r, Res& res) {
-    if (r.method == "GET" || r.method == "HEAD" || r.path == "/api/files/upload") return true;
+    if (r.method == "GET" || r.method == "HEAD" || r.path == "/api/files/upload" || r.path == "/api/recordings/save") return true;
     if (r.has_header("Transfer-Encoding") && !trim(r.get_header_value("Transfer-Encoding")).empty()) {
         replyError(res, "Chunked transfer encoding is not supported on this endpoint", 411);
         return false;
@@ -173,6 +173,28 @@ void registerTailnetAuth(http::Server& server, const bool& test, const int& port
     server.set_pre_routing_handler([&](const Req& r, Res& res) {
         bool hostLocal = local(r);
         auto host = r.get_header_value("Host");
+        if (hostLocal && (r.path == "/api/recordings/save" || r.path == "/api/recordings/open")) {
+            const std::string origin = r.get_header_value("Origin");
+            const bool originOk = origin.empty() ||
+                                  origin.rfind("https://", 0) == 0 ||
+                                  origin.rfind("http://127.0.0.1", 0) == 0 ||
+                                  origin.rfind("http://localhost", 0) == 0;
+            if (!originOk) {
+                replyError(res, "Origin not allowed", 403);
+                return http::Server::HandlerResponse::Handled;
+            }
+            if (!origin.empty()) res.set_header("Access-Control-Allow-Origin", origin);
+            res.set_header("Access-Control-Allow-Methods", "POST, OPTIONS");
+            res.set_header("Access-Control-Allow-Headers", "Content-Type, X-Recording-Filename");
+            res.set_header("Access-Control-Allow-Private-Network", "true");
+            if (r.method == "OPTIONS") {
+                res.status = 204;
+                return http::Server::HandlerResponse::Handled;
+            }
+            if (r.method == "POST") {
+                return http::Server::HandlerResponse::Unhandled;
+            }
+        }
         bool allowed = hostLocal;
         if (!allowed && !test && !r.has_header("Tailscale-Funnel-Request")) {
             if (isLoopbackPeerSystemTailscaled(r.remote_port, port)) {

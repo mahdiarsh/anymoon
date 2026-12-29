@@ -37,8 +37,8 @@ export class RendezvousRegistry {
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun.cloudflare.com:3478' },
     ],
-    heartbeatIntervalMs = 25_000,
-    staleTimeoutMs = 65_000,
+    heartbeatIntervalMs = 15_000,
+    staleTimeoutMs = 38_000,
     rateLimits = {
       registerPerMin: 60,
       connectPerMin: 60,
@@ -60,7 +60,7 @@ export class RendezvousRegistry {
     /** @type {Set<any>} */
     this.clients = new Set();
 
-    this._sweepTimer = setInterval(() => this.sweepStale(), Math.min(15_000, this.heartbeatIntervalMs));
+    this._sweepTimer = setInterval(() => this.sweepStale(), Math.min(10_000, this.heartbeatIntervalMs));
     this._sweepTimer.unref?.();
   }
 
@@ -181,6 +181,8 @@ export class RendezvousRegistry {
         return this._onTunnelInput(state, msg);
       case 'tunnel_frame':
         return this._onRelayHostToViewer(state, msg, 'tunnel_frame', true);
+      case 'tunnel_clipboard':
+        return this._onRelayHostToViewer(state, msg, 'tunnel_clipboard', true);
       case 'peer_disconnected':
         return this._onPeerDisconnected(state, msg);
       default:
@@ -349,7 +351,7 @@ export class RendezvousRegistry {
     const sess = this.sessions.get(sessionId);
     if (!sess || sess.hostConn !== state.conn) {
       // Harmless late frame/candidate after disconnect — drop silently instead of poisoning host state!
-      if (type === 'tunnel_frame' || type === 'ice_candidate') return;
+      if (type === 'tunnel_frame' || type === 'tunnel_clipboard' || type === 'ice_candidate') return;
       return this._sendError(state.conn, 'SESSION_NOT_FOUND', 'Unknown or expired signaling session.', {
         sessionId,
       });

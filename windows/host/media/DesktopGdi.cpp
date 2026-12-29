@@ -282,7 +282,7 @@ CaptureResult Desktop::captureSoftwareGdi(unsigned timeout, bool showCursor, std
         return CaptureResult::Error;
     }
     const BOOL bltOk = BitBlt(memDc_, 0, 0, static_cast<int>(w), static_cast<int>(h),
-                              srcDc, bounds_.left, bounds_.top, SRCCOPY);
+                              srcDc, bounds_.left, bounds_.top, SRCCOPY | CAPTUREBLT);
     const DWORD bltErr = bltOk ? ERROR_SUCCESS : GetLastError();
     if (bltOk && showCursor) {
         drawCursorOnDc(memDc_, w, h);
@@ -293,13 +293,38 @@ CaptureResult Desktop::captureSoftwareGdi(unsigned timeout, bool showCursor, std
         return CaptureResult::Error;
     }
     GdiFlush();
+    if (isCurrentSessionDisconnected()) {
+        drawRdpDisconnectedBanner(memDc_, static_cast<int>(w), static_cast<int>(h));
+        GdiFlush();
+    } else if (received_ && GetSystemMetrics(SM_REMOTESESSION) != 0) {
+        // When running inside a Windows RDP session whose client window was minimized without
+        // RemoteDesktop_SuppressWhenMinimized=2, BitBlt returns an all-black buffer. Preserve the
+        // last valid frame instead of wiping the remote viewer screen to solid black.
+        const auto* px = static_cast<const uint8_t*>(dibBits_);
+        bool anyNonBlack = false;
+        const UINT stepY = std::max<UINT>(1, h / 8);
+        const UINT stepX = std::max<UINT>(1, w / 8);
+        for (UINT y = stepY / 2; y < h && !anyNonBlack; y += stepY) {
+            const uint8_t* row = px + static_cast<size_t>(y) * static_cast<size_t>(w) * 4u;
+            for (UINT x = stepX / 2; x < w; x += stepX) {
+                if (row[x * 4 + 0] | row[x * 4 + 1] | row[x * 4 + 2]) {
+                    anyNonBlack = true;
+                    break;
+                }
+            }
+        }
+        if (!anyNonBlack) {
+            nextGdiCaptureAt_ = GetTickCount64() + 100;
+            return CaptureResult::Timeout;
+        }
+    }
     bgraToNv12Bt709Scaled(static_cast<const uint8_t*>(dibBits_), static_cast<int>(w) * 4,
                           static_cast<int>(w), static_cast<int>(h),
                           width_, height_, nv12Buffer_.data());
     cursorEmbedded_ = false;
     lastShowCursor_ = showCursor;
     received_ = true;
-    nextGdiCaptureAt_ = GetTickCount64() + 33;
+    nextGdiCaptureAt_ = GetTickCount64() + 16;
     return CaptureResult::Frame;
 }
 } // namespace tv

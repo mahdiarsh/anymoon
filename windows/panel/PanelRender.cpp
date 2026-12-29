@@ -399,8 +399,8 @@ void drawCheckbox(float x, float y, float size, bool checked, bool hot, bool ena
             fillRoundRect(x, y, size, size, r, theme.muted, theme.muted, 0.0f, 0.0f);
         } else {
             fillGradientButton(x, y, size, size, r,
-                               hot ? RGB(48, 120, 242) : RGB(45, 117, 240),
-                               hot ? RGB(66, 138, 252) : RGB(58, 130, 246), 0.14f);
+                               hot ? RGB(6, 162, 154) : RGB(4, 146, 139),
+                               hot ? RGB(3, 142, 136) : RGB(3, 130, 124), 0.14f);
         }
         auto br = makeBrush(theme.accentText);
         auto st = roundStroke();
@@ -512,15 +512,26 @@ void initThemeColors() {
     HIGHCONTRASTW hc{sizeof hc};
     SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0);
     theme.highContrast = (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
-    DWORD light = 1, size = sizeof light;
-    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                 L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
-    // Respect explicit AnyMoon theme override stored in HKCU\Software\AnyMoon\ThemeMode
+    // Default to Light mode unless the user explicitly chose Dark or System in Settings
+    DWORD light = 1;
     wchar_t modeBuf[32]{};
     DWORD modeSz = sizeof modeBuf;
+    wchar_t expBuf[8]{};
+    DWORD expSz = sizeof expBuf;
+    const bool explicitChoice =
+        (RegGetValueW(HKEY_CURRENT_USER, L"Software\\AnyMoon", L"ThemeExplicit", RRF_RT_REG_SZ, nullptr, expBuf, &expSz) == ERROR_SUCCESS &&
+         expBuf[0] == L'1');
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\AnyMoon", L"ThemeMode", RRF_RT_REG_SZ, nullptr, modeBuf, &modeSz) == ERROR_SUCCESS) {
-        if (_wcsicmp(modeBuf, L"dark") == 0) light = 0;
-        else if (_wcsicmp(modeBuf, L"light") == 0) light = 1;
+        if (_wcsicmp(modeBuf, L"dark") == 0) {
+            light = 0;
+        } else if (_wcsicmp(modeBuf, L"light") == 0) {
+            light = 1;
+        } else if (_wcsicmp(modeBuf, L"system") == 0 && explicitChoice) {
+            DWORD sysLight = 1, size = sizeof sysLight;
+            RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                         L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &sysLight, &size);
+            light = sysLight;
+        }
     }
     theme.darkMode = !light && !theme.highContrast;
     auto pick = [&](int role, COLORREF a, COLORREF b) {
@@ -532,10 +543,10 @@ void initThemeColors() {
     theme.muted = pick(COLOR_WINDOWTEXT, RGB(100, 116, 139), RGB(148, 163, 184));
     theme.line = pick(COLOR_WINDOWTEXT, RGB(226, 232, 240), RGB(36, 46, 74));
     theme.dividerLine = pick(COLOR_WINDOWTEXT, RGB(236, 240, 246), RGB(30, 39, 64));
-    theme.accent = pick(COLOR_HIGHLIGHT, RGB(79, 70, 229), RGB(99, 102, 241));
-    theme.accentHover = pick(COLOR_HIGHLIGHT, RGB(67, 56, 202), RGB(129, 140, 248));
+    theme.accent = pick(COLOR_HIGHLIGHT, RGB(3, 130, 124), RGB(20, 184, 166));
+    theme.accentHover = pick(COLOR_HIGHLIGHT, RGB(2, 110, 105), RGB(45, 212, 191));
     theme.accentText = pick(COLOR_HIGHLIGHTTEXT, RGB(255, 255, 255), RGB(255, 255, 255));
-    theme.tint = pick(COLOR_WINDOW, RGB(238, 242, 255), RGB(28, 35, 62));
+    theme.tint = pick(COLOR_WINDOW, RGB(230, 246, 245), RGB(13, 48, 46));
     theme.good = pick(COLOR_WINDOWTEXT, RGB(16, 185, 129), RGB(52, 211, 153));
     theme.goodPill = pick(COLOR_WINDOW, RGB(236, 253, 245), RGB(16, 45, 38));
     theme.goodText = pick(COLOR_WINDOWTEXT, RGB(6, 95, 70), RGB(167, 243, 208));
@@ -554,6 +565,8 @@ void initThemeColors() {
         DwmSetWindowAttribute(mainWindow, 20, &dark, sizeof dark);
         DWORD corner = 2; // DWMWCP_ROUND
         DwmSetWindowAttribute(mainWindow, 33, &corner, sizeof corner);
+        COLORREF borderCol = theme.highContrast ? DWMWA_COLOR_DEFAULT : theme.line;
+        DwmSetWindowAttribute(mainWindow, 34, &borderCol, sizeof borderCol);
         COLORREF caption = theme.highContrast ? DWMWA_COLOR_DEFAULT : theme.bg;
         DwmSetWindowAttribute(mainWindow, 35, &caption, sizeof caption);
     }

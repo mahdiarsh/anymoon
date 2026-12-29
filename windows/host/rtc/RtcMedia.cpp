@@ -39,7 +39,12 @@ VideoPipeline::VideoPipeline(Display display,
         auto targetSizeFor = [&](const Display& d, int fps) -> PixelSize {
             const int nativeW = std::max(2, static_cast<int>(std::max<LONG>(0, d.bounds.right - d.bounds.left)));
             const int nativeH = std::max(2, static_cast<int>(std::max<LONG>(0, d.bounds.bottom - d.bounds.top)));
-            return fittedPixelSize(nativeW, nativeH, fps, fitPolicy.limits, fitPolicy.maxWidth, fitPolicy.maxHeight);
+            PixelSize sz = fittedPixelSize(nativeW, nativeH, fps, fitPolicy.limits, fitPolicy.maxWidth, fitPolicy.maxHeight);
+            // Align encode dimensions to 16px macroblocks so Intel/AMD H.264 hardware MFTs
+            // never mis-stride the NV12 UV chroma plane (e.g. horizontal green bars on 1440x900).
+            if (sz.width >= 16) sz.width &= ~15;
+            if (sz.height >= 16) sz.height &= ~15;
+            return sz;
         };
 
         auto refreshDisplay = [&]() -> bool {
@@ -136,6 +141,8 @@ VideoPipeline::VideoPipeline(Display display,
                 std::vector<std::string> failed;
                 int openedFps = 0;
                 int appliedBitrate = 0;
+                int startupKeyStage = 0; // timed IDR schedule: 0ms, 450ms, 1200ms, 2500ms
+                std::chrono::steady_clock::time_point encoderCreatedAt = std::chrono::steady_clock::now();
                 bool encoderIsSoftware = false;
 
                 if (pendingSwitch) {
@@ -185,6 +192,8 @@ VideoPipeline::VideoPipeline(Display display,
                         }
                         currentDisplay = std::move(*pendingSwitch);
                         consecutiveErrors = 0;
+                        startupKeyStage = 0;
+                        encoderCreatedAt = std::chrono::steady_clock::now();
                         stats->forceKeyFrame.store(true, std::memory_order_release);
                         completedSeq_ = pendingSeq;
                         switchOk_ = true;
@@ -305,6 +314,13 @@ VideoPipeline::VideoPipeline(Display display,
                         if (valid && (changed || kfPending || now - lastSent >= stillInterval())) {
                             const int rate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
                             bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
+                            if (startupKeyStage < 4) {
+                                static constexpr int kKeyScheduleMs[4] = {0, 450, 1200, 2500};
+                                const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - encoderCreatedAt).count();
+                                if (elapsedMs >= kKeyScheduleMs[startupKeyStage]) {
+                                    key = true;
+                                }
+                            }
                             if (encoder && (fps > openedFps || fps * 2 < openedFps || encoderIsSoftware != desktop->isSoftwareCapture())) {
                                 encoder.reset();
                                 failed.clear();
@@ -324,6 +340,8 @@ VideoPipeline::VideoPipeline(Display display,
                                     openedFps = fps;
                                     appliedBitrate = rate;
                                     encoderIsSoftware = (desktop->texture() == nullptr);
+                                    startupKeyStage = 0;
+                                    encoderCreatedAt = now;
                                     key = true;
                                     std::lock_guard lock(stats->mutex);
                                     stats->backend = implementation;
@@ -370,6 +388,13 @@ VideoPipeline::VideoPipeline(Display display,
 
                             if (encOk) {
                                 lastSent = now;
+                                if (key && startupKeyStage < 4) {
+                                    static constexpr int kKeyScheduleMs[4] = {0, 450, 1200, 2500};
+                                    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - encoderCreatedAt).count();
+                                    while (startupKeyStage < 4 && elapsedMs >= kKeyScheduleMs[startupKeyStage]) {
+                                        ++startupKeyStage;
+                                    }
+                                }
                                 if (!changed && settleRemaining > 0) --settleRemaining;
                                 encoded = true;
                             } else {
@@ -509,7 +534,7 @@ bool VideoPipeline::switchDisplay(Display nextDisplay) {
     const uint64_t mySeq = ++switchSeq_;
     pendingDisplay_ = std::move(nextDisplay);
     switchCv_.notify_all();
-    const bool done = switchCv_.wait_for(lk, std::chrono::seconds(5), [&] {
+    const bool done = switchCv_.wait_for(lk, std::chrono::seconds(10), [&] {
         return workerExited_ || completedSeq_ >= mySeq;
     });
     if (!done) {

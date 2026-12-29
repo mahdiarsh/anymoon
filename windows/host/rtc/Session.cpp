@@ -1,4 +1,5 @@
 #include "Session.h"
+#include "MicPlayer.h"
 #include "Json.h"
 #include "Service.h"
 #include "AnyHTTP.h"
@@ -36,6 +37,28 @@ std::string readClipboardUtf8() {
     }
     CloseClipboard();
     return out;
+}
+bool writeClipboardUtf8(const std::string& text) {
+    if (text.empty() || text.size() > 65536) return false;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (wlen <= 0 || !OpenClipboard(nullptr)) return false;
+    EmptyClipboard();
+    bool ok = false;
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (static_cast<size_t>(wlen) + 1) * sizeof(wchar_t));
+    if (hMem) {
+        wchar_t* dst = static_cast<wchar_t*>(GlobalLock(hMem));
+        if (dst) {
+            MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), dst, wlen);
+            dst[wlen] = L'\0';
+            GlobalUnlock(hMem);
+            ok = (SetClipboardData(CF_UNICODETEXT, hMem) != nullptr);
+            if (!ok) GlobalFree(hMem);
+        } else {
+            GlobalFree(hMem);
+        }
+    }
+    CloseClipboard();
+    return ok;
 }
 } // namespace
 
@@ -169,6 +192,7 @@ void Session::startClipboardSync() {
             DWORD seq = GetClipboardSequenceNumber();
             if (seq == lastSeq) continue;
             lastSeq = seq;
+            if (seq == lastLocalClipSeq_.load(std::memory_order_acquire)) continue;
             std::string text = readClipboardUtf8();
             if (text.empty()) continue;
             auto doc = MutJsonDoc::object();
@@ -211,6 +235,29 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
         return;
     }
     std::string_view msg(reinterpret_cast<const char*>(data), len);
+    if (msg.find("\"clipboard\"") != std::string_view::npos) {
+        if (auto doc = JsonDoc::parse(msg); doc && doc["type"].str() == "clipboard") {
+            const std::string text = doc.root().str("text");
+            if (writeClipboardUtf8(text)) {
+                self->lastLocalClipSeq_.store(GetClipboardSequenceNumber(), std::memory_order_release);
+                self->input_.receive(R"({"type":"key","action":"down","code":"ControlLeft"})");
+                self->input_.receive(R"({"type":"key","action":"down","code":"KeyV"})");
+                self->input_.receive(R"({"type":"key","action":"up","code":"KeyV"})");
+                self->input_.receive(R"({"type":"key","action":"up","code":"ControlLeft"})");
+            }
+            return;
+        }
+    }
+    if (msg.find("\"mic_audio\"") != std::string_view::npos) {
+        if (auto doc = JsonDoc::parse(msg); doc && doc["type"].str() == "mic_audio") {
+            const std::string pcm = doc["pcm"].str();
+            const uint32_t rate = static_cast<uint32_t>(std::max(8000.0, doc["rate"].num(16000.0)));
+            if (!pcm.empty()) {
+                sharedMicPlayer().playBase64Pcm16(pcm, rate);
+            }
+            return;
+        }
+    }
     if (msg.find("\"sas\"") != std::string_view::npos) {
         if (auto doc = JsonDoc::parse(msg); doc && doc["type"].str() == "sas") {
             const uint64_t now = GetTickCount64();
@@ -338,7 +385,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         if (direct && !stunHost.empty() && stunPort > 0) {
             char srflxIp[64]{};
             uint16_t srflxPort = 0;
-            (void)moonrtc_gather_srflx(transport_, stunHost.c_str(), stunPort, 1500u,
+            (void)moonrtc_gather_srflx(transport_, stunHost.c_str(), stunPort, 800u,
                                        srflxIp, sizeof(srflxIp), &srflxPort);
         }
 

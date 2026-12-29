@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace tv {
@@ -58,6 +59,10 @@ public:
     WanConfig config() const;
     bool applyConfig(const WanConfig& next, bool persist, bool regenerateId, std::string* err = nullptr);
     bool regenerateId(std::string* err = nullptr);
+    int activeTunnelCount() const { return tunnelActive_.load(std::memory_order_acquire) ? 1 : 0; }
+    std::string connectedCallerName() const;
+    std::string callerNameForSession(const std::string& hostKey) const;
+    void disconnectAllSessions();
 
     void writeStatus(MutJsonVal out, bool includePin = true) const;
     MutJsonDoc statusDoc(bool includePin = true) const;
@@ -76,11 +81,15 @@ private:
     std::string formattedId_;
     std::string srflx_;
     std::string lastError_;
+    std::string lastCallerName_;
+    std::unordered_map<std::string, std::string> sessionCallers_;
     bool pendingRegenerate_ = false;
     uint64_t generation_ = 0;
 
     std::atomic_bool stopping_{false};
     std::atomic_bool reconnectNow_{false};
+    std::atomic_bool tunnelActive_{false};
+    std::atomic_bool tunnelStopReq_{false};
     std::atomic<void*> activeWs_{nullptr};
     std::thread worker_;
 };

@@ -107,10 +107,10 @@ static void format_theme_display_name(const char *raw, char *out, size_t cap) {
 void tr_panel_build_palette(const tr_omarchy_theme_t *theme, tr_palette_t *p) {
     memset(p, 0, sizeof(*p));
 
-    /* AnyMoon refined dark fallback (#121316 bg, #1B1D22 surface, #F4F5F7 fg, #1D6CE0 accent, #22C55E emerald) */
-    tr_rgba_t bg = tr_panel_rgba_make(0x12 / 255.0, 0x13 / 255.0, 0x16 / 255.0, 1.0);
-    tr_rgba_t fg = tr_panel_rgba_make(0xF4 / 255.0, 0xF5 / 255.0, 0xF7 / 255.0, 1.0);
-    tr_rgba_t accent = tr_panel_rgba_make(0x1D / 255.0, 0x6C / 255.0, 0xE0 / 255.0, 1.0);
+    /* AnyMoon default Light theme (#F6F7FB bg, #0F172A fg, #03827C brand teal accent) */
+    tr_rgba_t bg = tr_panel_rgba_make(0xF6 / 255.0, 0xF7 / 255.0, 0xFB / 255.0, 1.0);
+    tr_rgba_t fg = tr_panel_rgba_make(0x0F / 255.0, 0x17 / 255.0, 0x2A / 255.0, 1.0);
+    tr_rgba_t accent = tr_panel_rgba_make(0x03 / 255.0, 0x82 / 255.0, 0x7C / 255.0, 1.0);
     tr_rgba_t emerald = tr_panel_rgba_make(0x22 / 255.0, 0xC5 / 255.0, 0x5E / 255.0, 1.0);
     tr_rgba_t warning = tr_panel_rgba_make(0xF5 / 255.0, 0x9E / 255.0, 0x0B / 255.0, 1.0);
     tr_rgba_t destructive = tr_panel_rgba_make(0xEF / 255.0, 0x44 / 255.0, 0x44 / 255.0, 1.0);

@@ -5,9 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light" />
     <meta name="theme-color" content="#f4f6fb" />
-    <title>AnyMoon</title>
+    <meta name="author" content="Mahdiyar Shabpiray" />
+    <meta name="description" content="AnyMoon Remote Desktop by Mahdiyar Shabpiray — Lightweight, fast, self-hostable P2P remote desktop powered by MoonRTC." />
+    <meta name="keywords" content="AnyMoon, Mahdiyar Shabpiray, Remote Desktop, WebRTC, P2P, Self-Hosted, MoonRTC" />
+    <title>AnyMoon Remote Desktop — by Mahdiyar Shabpiray</title>
     <link rel="icon" type="image/svg+xml" href="/icon.svg?v=14" />
-    <link rel="stylesheet" href="/style.css?v=14" />
+    <link rel="stylesheet" href="/style.css?v=21" />
   </head>
   <body>
     <div id="portalShell">
@@ -44,16 +47,21 @@
               />
             </label>
             <label class="field">
-              <span>Access PIN</span>
+              <span>Password</span>
               <input
                 id="pinInput"
                 type="password"
-                placeholder="Enter 4-digit PIN to log in directly"
+                placeholder="Enter password to connect directly"
                 autocomplete="one-time-code"
+                autofocus
               />
             </label>
+            <label class="rememberRow" for="rememberPinChk">
+              <input id="rememberPinChk" type="checkbox" />
+              <span>Remember password for this PC</span>
+            </label>
             <div class="actions">
-              <button type="submit" id="connectBtn" class="primaryBtn">Connect with PIN</button>
+              <button type="submit" id="connectBtn" class="primaryBtn">Connect with Password</button>
               <button type="button" id="disconnectBtn" class="secondaryBtn" hidden>Cancel</button>
             </div>
           </form>
@@ -64,8 +72,23 @@
     <div id="viewerStage" hidden>
       <video id="remoteVideo" autoplay playsinline muted tabindex="0"></video>
       <img id="tunnelImg" class="tunnelImg" alt="Remote Desktop" hidden draggable="false" tabindex="0" />
+      <div id="stageLoader" class="stageLoader" aria-live="polite">
+        <div class="stageLoaderCard">
+          <div class="stageSpinnerWrap" aria-hidden="true">
+            <div class="stageSpinnerRing"></div>
+            <img src="/icon.svg?v=14" alt="" class="stageLoaderIcon" width="28" height="28" />
+          </div>
+          <strong id="stageLoaderTitle">Connecting to remote screen…</strong>
+          <span id="stageLoaderSub">Preparing encrypted video stream…</span>
+        </div>
+      </div>
       <div class="viewerHud" id="viewerHud">
-        <button type="button" id="hudCollapseBtn" class="hudIconBtn" title="Hide / Show toolbar">▾</button>
+        <button type="button" id="hudCollapseBtn" class="hudBtn hudSqBtn hudPinBtn active" aria-pressed="true" title="Pinned (click to hide toolbar)">
+          <svg class="hudPinIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 4h6l-1 6 2.5 3H7.5L10 10 9 4z" />
+            <line x1="12" y1="13" x2="12" y2="21" />
+          </svg>
+        </button>
         <div class="hudContent" id="hudContent">
           <span class="hudLiveDot" aria-hidden="true"></span>
           <span id="hudPeerInfo" class="hudStat">Direct P2P</span>
@@ -79,6 +102,9 @@
           </button>
           <button type="button" id="hudUnmuteBtn" class="hudBtn hudSqBtn" title="Unmute Audio">
             <svg id="hudAudioIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+          </button>
+          <button type="button" id="hudMicBtn" class="hudBtn hudSqBtn hudMicBtn" aria-pressed="false" title="Microphone (OFF — click to speak & record mic)">
+            <svg id="hudMicIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
           </button>
           <button type="button" id="hudQualityBtn" class="hudBtn hudFpsBtn" title="Quality: 60fps HD (click to toggle 30fps)">60</button>
           <button type="button" id="hudKeysBtn" class="hudBtn hudSqBtn" title="Special Keys (Ctrl+Alt+Del, Alt+Tab…)">
@@ -94,6 +120,13 @@
           <button type="button" id="hudShotBtn" class="hudBtn hudSqBtn" title="Screenshot (PNG)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
           </button>
+          <button type="button" id="hudRecordBtn" class="hudBtn hudSqBtn hudRecBtn" title="Record screen">
+            <svg class="hudRecIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="8.5" />
+              <circle class="hudRecDot" cx="12" cy="12" r="4.2" fill="#f87171" stroke="none" />
+            </svg>
+            <span id="hudRecTime" class="hudRecTime" hidden>00:00</span>
+          </button>
           <button type="button" id="hudFullscreenBtn" class="hudBtn hudSqBtn" title="Fullscreen">
             <svg id="hudFullIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
           </button>
@@ -103,8 +136,12 @@
           </button>
         </div>
       </div>
+      <div id="hudToast" class="hudToast" hidden role="status" aria-live="polite">
+        <span id="hudToastText" class="hudToastText"></span>
+        <button type="button" id="hudToastOpenBtn" class="hudToastBtn" hidden>Open Folder</button>
+      </div>
     </div>
 
-    <script type="module" src="/app.js?v=17"></script>
+    <script type="module" src="/app.js?v=31"></script>
   </body>
 </html>

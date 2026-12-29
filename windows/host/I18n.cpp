@@ -1,4 +1,4 @@
-#include "I18n.h"
+﻿#include "I18n.h"
 #include <windows.h>
 #include <algorithm>
 #include <array>

@@ -52,8 +52,8 @@ void drawPrimaryPopoverButton(const DRAWITEMSTRUCT &d) {
 
     bool hot = (d.hwndItem == hotButton);
     bool pressed = (d.itemState & ODS_SELECTED) != 0;
-    COLORREF topC = pressed ? RGB(32, 96, 212) : hot ? RGB(48, 120, 242) : RGB(45, 117, 240);
-    COLORREF botC = pressed ? RGB(40, 106, 224) : hot ? RGB(66, 138, 252) : RGB(58, 130, 246);
+    COLORREF topC = pressed ? RGB(2, 112, 107) : hot ? RGB(6, 162, 154) : RGB(4, 146, 139);
+    COLORREF botC = pressed ? RGB(2, 96, 92) : hot ? RGB(3, 142, 136) : RGB(3, 130, 124);
     fillGradientButton(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), topC, botC, pressed ? 0.08f : 0.16f);
     drawText(getText(d.hwndItem), theme.fmtSemiBold.Get(), 0.0f, 0.0f, float(bw), float(bh), theme.accentText,
              DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -528,7 +528,8 @@ void startUpdateInstall() {
                 Sleep(250);
                 auto stDoc = fetchHostUpdateState();
                 if (!stDoc) {
-                    if (sawInstalling) {
+                    if (sawInstalling || lastStage == tv::updater::ApplyStage::Verifying ||
+                        (lastStage == tv::updater::ApplyStage::Downloading && lastPermille >= 900)) {
                         result->ok = true;
                     } else {
                         result->error = "Lost connection to AnyMoon host during update.";

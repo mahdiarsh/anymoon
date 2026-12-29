@@ -29,9 +29,12 @@ HWND wanIdEdit = nullptr;
 HWND settingsPinEdit = nullptr;
 HWND settingsAliasEdit = nullptr;
 HWND settingsUrlEdit = nullptr;
+HWND settingsRecDirEdit = nullptr;
 HWND recentSearchEdit = nullptr;
 bool recentSearchOpen = false;
 std::wstring recentSearchQuery;
+std::vector<IdSuggestion> idSuggestions;
+bool win10CustomRounded = false;
 bool settingsOpen = false;
 std::string settingsPinModeDraft = "keep";
 AppPrefs prefs{};
@@ -60,8 +63,26 @@ bool isPeerConnecting(const std::wstring &dns) {
     auto it = connectingPeers.find(dns);
     return it != connectingPeers.end() && GetTickCount64() < it->second;
 }
+tv::FlatMap<std::wstring, float> cardHoverAnim;
+std::wstring connectingCardKey;
+ULONGLONG connectingCardStartMs = 0;
+ULONGLONG connectingCardUntilMs = 0;
+
+void startCardAnimTimer() {
+    if (window && IsWindow(window)) {
+        SetTimer(window, 18, 16, nullptr);
+    }
+}
+
+void triggerCardConnecting(const std::wstring &key) {
+    connectingCardKey = key;
+    connectingCardStartMs = GetTickCount64();
+    connectingCardUntilMs = connectingCardStartMs + 3500ULL;
+    startCardAnimTimer();
+    if (window && IsWindow(window)) InvalidateRect(window, nullptr, FALSE);
+}
 int scrollY = 0;
-int recentsScrollX = 0;
+int recentsScrollY = 0;
 bool busy = false, settingsBusy = false, serviceBusy = false;
 int width = 520, height = 434;
 std::optional<QrCode> qr;
@@ -69,14 +90,17 @@ std::optional<QrCode> qr;
 static std::vector<int> focusOrder() {
     std::vector<int> order{TabTailscale, TabDirect, TabWan, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
                            TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn,
-                           WanToggle, WanPinBox, WanCopyIdBtn, WanRegenBtn, WanConnectBtn, WanServerBtn, FavFilterBtn};
+                           WanToggle, WanPinBox, WanCopyIdBtn, WanRegenBtn, WanConnectBtn,
+                           SuggestBtn0, SuggestBtn1, SuggestBtn2,
+                           ConnDiscBtn0, ConnDiscBtn1, ConnDiscBtn2, ConnDiscBtn3,
+                           WanServerBtn, FavFilterBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
-    order.insert(order.end(), {FooterVersion, SettingsBtn, SettingsBackBtn, SetLoginToggle, SetUnlockToggle,
+    order.insert(order.end(), {FooterVersion, DisconnectBtn, SettingsBtn, SettingsBackBtn, SetLoginToggle, SetUnlockToggle,
                                SetPinKeepBtn, SetPinCustomBtn, SetPinRotateBtn, SetPinSaveBtn,
                                SetQualityAutoBtn, SetQualityHdBtn, SetQualityEcoBtn,
                                SetAllowControlToggle, SetClipboardToggle, SetAudioToggle, SetTrustedFavToggle,
                                SetThemeSysBtn, SetThemeDarkBtn, SetThemeLightBtn,
-                               SetAliasSaveBtn, SetUrlSaveBtn, SetUrlDefaultBtn, SetClearRecentsBtn});
+                               SetAliasSaveBtn, SetUrlSaveBtn, SetUrlDefaultBtn, SetRecBrowseBtn, SetRecSaveBtn, SetClearRecentsBtn});
     return order;
 }
 
@@ -114,6 +138,31 @@ bool isKeyFavorite(const std::wstring &key) {
     return std::find(favoriteKeys.begin(), favoriteKeys.end(), key) != favoriteKeys.end();
 }
 
+std::wstring defaultRecordingsDir() {
+    PWSTR docs = nullptr;
+    std::wstring base;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)) && docs) {
+        base = docs;
+        CoTaskMemFree(docs);
+        if (base.find(L"systemprofile") != std::wstring::npos || base.find(L"\\Public\\") != std::wstring::npos) {
+            base.clear();
+        }
+    }
+    if (base.empty()) {
+        wchar_t up[MAX_PATH]{};
+        if (GetEnvironmentVariableW(L"USERPROFILE", up, ARRAYSIZE(up)) > 0 && up[0]) {
+            std::wstring p(up);
+            if (p.find(L"systemprofile") == std::wstring::npos) {
+                if (p.back() != L'\\' && p.back() != L'/') p.push_back(L'\\');
+                base = p + L"Documents";
+            }
+        }
+    }
+    if (base.empty()) base = L"C:\\Users\\Public\\Documents";
+    if (!base.empty() && base.back() != L'\\' && base.back() != L'/') base.push_back(L'\\');
+    return base + L"AnyMoon Recorder";
+}
+
 void saveAppPrefs() {
     if (panel::isIsolated()) return;
     writeRegString(L"VideoQuality", tv::i18n::toWide(prefs.videoQuality));
@@ -122,7 +171,9 @@ void saveAppPrefs() {
     writeRegString(L"AudioEnabled", prefs.audioEnabled ? L"1" : L"0");
     writeRegString(L"TrustedFavorites", prefs.trustedFavorites ? L"1" : L"0");
     writeRegString(L"ThemeMode", tv::i18n::toWide(prefs.themeMode));
+    writeRegString(L"ThemeExplicit", prefs.themeExplicit ? L"1" : L"0");
     writeRegString(L"DeviceAlias", prefs.deviceAlias);
+    writeRegString(L"RecordingsDir", prefs.recordingsDir);
 }
 
 void loadAppPrefs() {
@@ -138,7 +189,15 @@ void loadAppPrefs() {
     auto tf = readRegString(L"TrustedFavorites");
     if (!tf.empty()) prefs.trustedFavorites = (tf == L"1");
     auto tm = readRegString(L"ThemeMode");
-    if (tm == L"system" || tm == L"dark" || tm == L"light") prefs.themeMode = utf8(tm);
+    auto te = readRegString(L"ThemeExplicit");
+    prefs.themeExplicit = (te == L"1");
+    if (tm == L"dark" || tm == L"light") {
+        prefs.themeMode = utf8(tm);
+    } else if (tm == L"system" && prefs.themeExplicit) {
+        prefs.themeMode = "system";
+    } else {
+        prefs.themeMode = "light";
+    }
     prefs.deviceAlias = readRegString(L"DeviceAlias");
     if (prefs.deviceAlias.empty()) {
         wchar_t uBuf[128]{};
@@ -146,6 +205,10 @@ void loadAppPrefs() {
         if (GetUserNameW(uBuf, &uLen) && uBuf[0]) {
             prefs.deviceAlias = uBuf;
         }
+    }
+    prefs.recordingsDir = readRegString(L"RecordingsDir");
+    if (prefs.recordingsDir.empty()) {
+        prefs.recordingsDir = defaultRecordingsDir();
     }
 }
 
@@ -218,7 +281,7 @@ void removeRecentConnection(const std::wstring &key) {
     recentOnlineState.erase(key);
     saveRecents();
     rebuildDisplayRows();
-    recentsScrollX = std::clamp(recentsScrollX, 0, maxRecentsScrollX());
+    recentsScrollY = std::clamp(recentsScrollY, 0, maxRecentsScrollY());
 }
 
 void toggleFavorite(const std::wstring &key) {
@@ -414,7 +477,15 @@ void rebuildDisplayRows() {
     }
 }
 
+static RECT recentsViewportRect() {
+    int top = std::max(px(kHeaderH), px(deviceTop()) - scrollY);
+    int bot = std::min(px(height - kFooterH), px(deviceTop() + devicesCardHeight()) - scrollY + px(4));
+    return {px(16), top, px(width - 16), std::max(top, bot)};
+}
+
 static int hitPeerMenu(POINT pt) {
+    RECT vp = recentsViewportRect();
+    if (!PtInRect(&vp, pt)) return -1;
     for (size_t i = 0; i < displayRows.size(); ++i) {
         RECT rc = peerMenuRect(i);
         if (!IsRectEmpty(&rc) && PtInRect(&rc, pt))
@@ -424,6 +495,8 @@ static int hitPeerMenu(POINT pt) {
 }
 
 static int hitPeerRemove(POINT pt) {
+    RECT vp = recentsViewportRect();
+    if (!PtInRect(&vp, pt)) return -1;
     for (size_t i = 0; i < displayRows.size(); ++i) {
         RECT rc = peerRemoveRect(i);
         if (!IsRectEmpty(&rc) && PtInRect(&rc, pt))
@@ -433,6 +506,8 @@ static int hitPeerRemove(POINT pt) {
 }
 
 static int hitPeerStar(POINT pt) {
+    RECT vp = recentsViewportRect();
+    if (!PtInRect(&vp, pt)) return -1;
     for (size_t i = 0; i < displayRows.size(); ++i) {
         RECT rc = peerStarRect(i);
         if (!IsRectEmpty(&rc) && PtInRect(&rc, pt))
@@ -442,6 +517,8 @@ static int hitPeerStar(POINT pt) {
 }
 
 static int hitPeerRelay(POINT pt) {
+    RECT vp = recentsViewportRect();
+    if (!PtInRect(&vp, pt)) return -1;
     for (size_t i = 0; i < displayRows.size(); ++i) {
         if (!displayRows[i].isPeer) continue;
         RECT rc = peerRelayLinkRect(i);
@@ -452,6 +529,8 @@ static int hitPeerRelay(POINT pt) {
 }
 
 static int hitPeerName(POINT pt) {
+    RECT vp = recentsViewportRect();
+    if (!PtInRect(&vp, pt)) return -1;
     for (size_t i = 0; i < displayRows.size(); ++i) {
         if (!displayRows[i].isPeer) continue;
         RECT rc = peerNameRect(i);
@@ -501,21 +580,209 @@ static int hitControl(POINT pt) {
         const auto &c = controls[id];
         if (!c.visible || !PtInRect(&c.rect, pt)) continue;
         if (c.scrollable && (pt.y < px(kHeaderH) || pt.y >= px(height - kFooterH))) continue;
-        if (id >= FirstPeer && (pt.x < px(18) || pt.x >= px(width - 18))) continue;
+        if (id >= FirstPeer) {
+            RECT vp = recentsViewportRect();
+            if (!PtInRect(&vp, pt)) continue;
+        }
         if (c.scrollable && id < FirstPeer && id != WanConnectBtn && id != FavFilterBtn &&
+            id != SearchToggleBtn &&
             !(id >= SettingsBackBtn && id <= SetUrlDefaultBtn) &&
+            !(id >= ConnDiscBtn0 && id <= SetRecSaveBtn) &&
             pt.y >= pxf(82 + currentCardH) - scrollY) continue;
         return id;
     }
     return 0;
 }
 
+static wchar_t normalizeDigitChar(wchar_t ch) {
+    if (ch >= 0x06F0 && ch <= 0x06F9) return wchar_t(L'0' + (ch - 0x06F0)); // Persian digits ۰-۹
+    if (ch >= 0x0660 && ch <= 0x0669) return wchar_t(L'0' + (ch - 0x0660)); // Arabic-Indic digits ٠-٩
+    return ch;
+}
+
+static bool readClipboardTextW(HWND owner, std::wstring &out) {
+    out.clear();
+    if (!OpenClipboard(owner)) return false;
+    if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto *p = static_cast<const wchar_t *>(GlobalLock(hData))) {
+            out.assign(p);
+            GlobalUnlock(hData);
+            CloseClipboard();
+            return true;
+        }
+    }
+    if (HANDLE hAnsi = GetClipboardData(CF_TEXT)) {
+        if (const auto *p = static_cast<const char *>(GlobalLock(hAnsi))) {
+            int n = MultiByteToWideChar(CP_UTF8, 0, p, -1, nullptr, 0);
+            UINT cp = CP_UTF8;
+            if (n <= 0) {
+                cp = CP_ACP;
+                n = MultiByteToWideChar(cp, 0, p, -1, nullptr, 0);
+            }
+            if (n > 1) {
+                out.resize(size_t(n - 1));
+                MultiByteToWideChar(cp, 0, p, -1, out.data(), n);
+            }
+            GlobalUnlock(hAnsi);
+            CloseClipboard();
+            return !out.empty();
+        }
+    }
+    CloseClipboard();
+    return false;
+}
+
+static std::wstring sanitizeSingleLinePaste(const std::wstring &raw, bool extractDeviceId) {
+    std::wstring clean;
+    clean.reserve(raw.size());
+    for (wchar_t ch : raw) {
+        ch = normalizeDigitChar(ch);
+        // Drop invisible directional / zero-width / BOM marks
+        if ((ch >= 0x200B && ch <= 0x200F) || (ch >= 0x202A && ch <= 0x202E) || ch == 0xFEFF)
+            continue;
+        if (ch == L'\r' || ch == L'\n' || ch == L'\t' || ch == 0x00A0) {
+            if (!clean.empty() && clean.back() != L' ') clean.push_back(L' ');
+            continue;
+        }
+        clean.push_back(ch);
+    }
+    while (!clean.empty() && clean.front() == L' ') clean.erase(clean.begin());
+    while (!clean.empty() && clean.back() == L' ') clean.pop_back();
+
+    if (extractDeviceId) {
+        // Extract digits; if clipboard has a 9-digit AnyMoon ID (plain, hyphenated, spaced, or in a URL), format XXX-XXX-XXX
+        std::wstring digits;
+        for (wchar_t ch : clean) {
+            if (ch >= L'0' && ch <= L'9') digits.push_back(ch);
+        }
+        if (digits.size() == 9) {
+            return digits.substr(0, 3) + L"-" + digits.substr(3, 3) + L"-" + digits.substr(6, 3);
+        }
+        // Also support pasting a portal URL like https://.../?target=144-427-933 or "... 144-427-933 ..."
+        size_t pos = clean.find(L"target=");
+        if (pos != std::wstring::npos) {
+            std::wstring td;
+            for (size_t i = pos + 7; i < clean.size() && clean[i] != L'&' && td.size() < 9; ++i) {
+                if (clean[i] >= L'0' && clean[i] <= L'9') td.push_back(clean[i]);
+            }
+            if (td.size() == 9) {
+                return td.substr(0, 3) + L"-" + td.substr(3, 3) + L"-" + td.substr(6, 3);
+            }
+        }
+        // Look for a contiguous 9-digit (or 3-3-3 grouped) token anywhere inside pasted text
+        for (size_t i = 0; i < clean.size(); ++i) {
+            if (clean[i] < L'0' || clean[i] > L'9') continue;
+            std::wstring run;
+            size_t j = i;
+            while (j < clean.size() && run.size() < 10) {
+                wchar_t c = clean[j];
+                if (c >= L'0' && c <= L'9') {
+                    run.push_back(c);
+                } else if (c == L'-' || c == L' ' || c == 0x2013 || c == 0x2014) {
+                    // allowed separator inside ID
+                } else {
+                    break;
+                }
+                ++j;
+            }
+            if (run.size() == 9) {
+                return run.substr(0, 3) + L"-" + run.substr(3, 3) + L"-" + run.substr(6, 3);
+            }
+            while (i + 1 < clean.size() && clean[i + 1] >= L'0' && clean[i + 1] <= L'9') ++i;
+        }
+    }
+    return clean;
+}
+
+static bool handleEditShortcutKey(HWND h, UINT msg, WPARAM wp) {
+    // Handle Ctrl+A/C/V/X/Z via physical virtual-key codes so shortcuts work on
+    // Persian (fa-IR) and other non-Latin Windows keyboard layouts where TranslateMessage
+    // does not emit WM_CHAR 0x16 (^V) for Win32 EDIT controls.
+    if (msg == WM_KEYDOWN) {
+        const bool ctrl = (GetKeyState(VK_CONTROL) < 0) && (GetKeyState(VK_MENU) >= 0);
+        const bool shift = (GetKeyState(VK_SHIFT) < 0);
+        if (ctrl && !shift) {
+            if (wp == 'A') { SendMessageW(h, EM_SETSEL, 0, -1); return true; }
+            if (wp == 'V') { SendMessageW(h, WM_PASTE, 0, 0); return true; }
+            if (wp == 'C') { SendMessageW(h, WM_COPY, 0, 0); return true; }
+            if (wp == 'X') { SendMessageW(h, WM_CUT, 0, 0); return true; }
+            if (wp == 'Z') { SendMessageW(h, WM_UNDO, 0, 0); return true; }
+        }
+        if (shift && !ctrl && wp == VK_INSERT) {
+            SendMessageW(h, WM_PASTE, 0, 0);
+            return true;
+        }
+    }
+    // Suppress control-char WM_CHAR generated on Latin layouts for the shortcuts handled above
+    if (msg == WM_CHAR && (wp == 0x01 || wp == 0x03 || wp == 0x16 || wp == 0x18 || wp == 0x1A)) {
+        return true;
+    }
+    return false;
+}
+
+static LRESULT CALLBACK editShortcutsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR subId, DWORD_PTR) {
+    if (handleEditShortcutKey(h, msg, wp)) return 0;
+    if (msg == WM_PASTE) {
+        std::wstring clip;
+        if (readClipboardTextW(h, clip)) {
+            std::wstring cleaned = sanitizeSingleLinePaste(clip, false);
+            SendMessageW(h, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(cleaned.c_str()));
+            return 0;
+        }
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(h, editShortcutsProc, subId);
+    }
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
 static LRESULT CALLBACK wanIdEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR subId, DWORD_PTR) {
+    if (handleEditShortcutKey(h, msg, wp)) return 0;
+    if (msg == WM_PASTE) {
+        std::wstring clip;
+        if (readClipboardTextW(h, clip)) {
+            std::wstring cleaned = sanitizeSingleLinePaste(clip, true);
+            std::wstring digits;
+            for (wchar_t ch : cleaned) if (ch >= L'0' && ch <= L'9') digits.push_back(ch);
+            if (digits.size() == 9 && cleaned.size() == 11 && cleaned[3] == L'-' && cleaned[7] == L'-') {
+                SetWindowTextW(h, cleaned.c_str());
+                SendMessageW(h, EM_SETSEL, cleaned.size(), cleaned.size());
+            } else {
+                SendMessageW(h, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(cleaned.c_str()));
+            }
+            return 0;
+        }
+    }
+    if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
+        if (!idSuggestions.empty()) {
+            idSuggestions.clear();
+            fitWindowHeight();
+            layout();
+            render(false);
+            return 0;
+        }
+    }
     if (msg == WM_KEYDOWN && wp == VK_RETURN) {
         int len = GetWindowTextLengthW(h);
         std::wstring val(size_t(std::max(0, len)) + 1, L'\0');
         if (len > 0) GetWindowTextW(h, val.data(), len + 1);
         val.resize(wcslen(val.c_str()));
+        std::wstring digits;
+        for (wchar_t ch : val) {
+            wchar_t d = normalizeDigitChar(ch);
+            if (d >= L'0' && d <= L'9') digits.push_back(d);
+        }
+        if (digits.size() < 9 && !idSuggestions.empty()) {
+            std::wstring chosen = idSuggestions[0].idFormatted;
+            idSuggestions.clear();
+            SetWindowTextW(h, chosen.c_str());
+            SendMessageW(h, EM_SETSEL, chosen.size(), chosen.size());
+            fitWindowHeight();
+            layout();
+            render(false);
+            return 0;
+        }
+        idSuggestions.clear();
         connectToWanId(val);
         return 0;
     }
@@ -525,20 +792,47 @@ static LRESULT CALLBACK wanIdEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UI
     return DefSubclassProc(h, msg, wp, lp);
 }
 
+static RECT wanIdFrameRect() {
+    RECT rc{};
+    if (!wanIdEdit || !IsWindow(wanIdEdit) || !IsWindowVisible(wanIdEdit)) return rc;
+    if (GetWindowRect(wanIdEdit, &rc) && window) {
+        MapWindowPoints(nullptr, window, reinterpret_cast<POINT *>(&rc), 2);
+        InflateRect(&rc, px(10), px(4));
+    }
+    return rc;
+}
+
 static void applyRoundedCorners(HWND w) {
     if (!w) return;
     // Windows 11 native hardware-rounded corners + shadow
     DWORD pref = 2; // DWMWCP_ROUND
     HRESULT hr = DwmSetWindowAttribute(w, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &pref, sizeof(pref));
-    if (FAILED(hr)) {
-        // Windows 10 fallback: crisp rounded window region
-        RECT wr{};
-        if (GetWindowRect(w, &wr)) {
-            int rad = std::max(12, px(22));
-            HRGN rgn = CreateRoundRectRgn(0, 0, (wr.right - wr.left) + 1, (wr.bottom - wr.top) + 1, rad, rad);
-            if (rgn && !SetWindowRgn(w, rgn, TRUE)) {
-                DeleteObject(rgn);
-            }
+    if (SUCCEEDED(hr)) {
+        win10CustomRounded = false;
+        MARGINS margins{0, 0, 1, 0};
+        DwmExtendFrameIntoClientArea(w, &margins);
+        COLORREF borderCol = theme.highContrast ? DWMWA_COLOR_DEFAULT : theme.line;
+        DwmSetWindowAttribute(w, 34 /*DWMWA_BORDER_COLOR*/, &borderCol, sizeof(borderCol));
+        return;
+    }
+    // Windows 10 fallback: clip strictly to the client rect so the invisible 8px
+    // WS_OVERLAPPEDWINDOW resize frame never shows up as a dark/grey shadow halo.
+    win10CustomRounded = true;
+    MARGINS zeroMargins{0, 0, 0, 0};
+    DwmExtendFrameIntoClientArea(w, &zeroMargins);
+    RECT wr{}, cr{};
+    if (GetWindowRect(w, &wr) && GetClientRect(w, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
+        POINT tl{cr.left, cr.top};
+        ClientToScreen(w, &tl);
+        int rx0 = tl.x - wr.left;
+        int ry0 = tl.y - wr.top;
+        int cw = cr.right - cr.left;
+        int ch = cr.bottom - cr.top;
+        int diam = std::max(18, px(24));
+        // CreateRoundRectRgn needs +1 on right/bottom to cover exact [rx0..rx0+cw-1] x [ry0..ry0+ch-1]
+        HRGN rgn = CreateRoundRectRgn(rx0, ry0, rx0 + cw + 1, ry0 + ch + 1, diam, diam);
+        if (rgn && !SetWindowRgn(w, rgn, TRUE)) {
+            DeleteObject(rgn);
         }
     }
 }
@@ -561,7 +855,7 @@ static LRESULT onCreate(HWND w) {
     wanIdEdit = CreateWindowExW(
         0, L"EDIT", L"",
         WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
-        0, 0, 100, 24, w, nullptr, GetModuleHandleW(nullptr), nullptr);
+        0, 0, 100, 24, w, reinterpret_cast<HMENU>(7003), GetModuleHandleW(nullptr), nullptr);
     auto makeUnifiedEditFont = [&]() -> HFONT {
         // Direct2D text sizes are in DIPs (px at 96dpi), NOT Win32 points (72dpi).
         // Using -px(13) matches Direct2D fmtRegular/fmtMedium 1:1 with crisp spacing.
@@ -573,8 +867,8 @@ static LRESULT onCreate(HWND w) {
     };
     if (wanIdEdit) {
         SendMessageW(wanIdEdit, WM_SETFONT, reinterpret_cast<WPARAM>(makeUnifiedEditFont()), TRUE);
-        SendMessageW(wanIdEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Enter 9-digit ID (e.g. 482-915-703)"));
-        SendMessageW(wanIdEdit, EM_LIMITTEXT, 16, 0);
+        SendMessageW(wanIdEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Enter 9-digit ID or saved PC name"));
+        SendMessageW(wanIdEdit, EM_LIMITTEXT, 64, 0);
         SetWindowSubclass(wanIdEdit, wanIdEditProc, 42, 0);
     }
     settingsPinEdit = CreateWindowExW(
@@ -585,6 +879,7 @@ static LRESULT onCreate(HWND w) {
         SendMessageW(settingsPinEdit, WM_SETFONT, reinterpret_cast<WPARAM>(makeUnifiedEditFont()), TRUE);
         SendMessageW(settingsPinEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"4-digit PIN (empty = ask Accept)"));
         SendMessageW(settingsPinEdit, EM_LIMITTEXT, 32, 0);
+        SetWindowSubclass(settingsPinEdit, editShortcutsProc, 43, 0);
     }
     settingsAliasEdit = CreateWindowExW(
         0, L"EDIT", L"",
@@ -592,8 +887,9 @@ static LRESULT onCreate(HWND w) {
         0, 0, 100, 24, w, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (settingsAliasEdit) {
         SendMessageW(settingsAliasEdit, WM_SETFONT, reinterpret_cast<WPARAM>(makeUnifiedEditFont()), TRUE);
-        SendMessageW(settingsAliasEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"e.g. Home PC or Office Laptop"));
+        SendMessageW(settingsAliasEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Display name (default: Windows username)"));
         SendMessageW(settingsAliasEdit, EM_LIMITTEXT, 40, 0);
+        SetWindowSubclass(settingsAliasEdit, editShortcutsProc, 44, 0);
     }
     settingsUrlEdit = CreateWindowExW(
         0, L"EDIT", L"",
@@ -603,6 +899,17 @@ static LRESULT onCreate(HWND w) {
         SendMessageW(settingsUrlEdit, WM_SETFONT, reinterpret_cast<WPARAM>(makeUnifiedEditFont()), TRUE);
         SendMessageW(settingsUrlEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Using default server (custom wss://...)"));
         SendMessageW(settingsUrlEdit, EM_LIMITTEXT, 200, 0);
+        SetWindowSubclass(settingsUrlEdit, editShortcutsProc, 45, 0);
+    }
+    settingsRecDirEdit = CreateWindowExW(
+        0, L"EDIT", L"",
+        WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
+        0, 0, 100, 24, w, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (settingsRecDirEdit) {
+        SendMessageW(settingsRecDirEdit, WM_SETFONT, reinterpret_cast<WPARAM>(makeUnifiedEditFont()), TRUE);
+        SendMessageW(settingsRecDirEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Documents\\AnyMoon Recorder"));
+        SendMessageW(settingsRecDirEdit, EM_LIMITTEXT, 260, 0);
+        SetWindowSubclass(settingsRecDirEdit, editShortcutsProc, 46, 0);
     }
     recentSearchEdit = CreateWindowExW(
         0, L"EDIT", L"",
@@ -612,9 +919,9 @@ static LRESULT onCreate(HWND w) {
         SendMessageW(recentSearchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(makeUnifiedEditFont()), TRUE);
         SendMessageW(recentSearchEdit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Search ID or name…"));
         SendMessageW(recentSearchEdit, EM_LIMITTEXT, 64, 0);
+        SetWindowSubclass(recentSearchEdit, editShortcutsProc, 47, 0);
     }
-    MARGINS margins{0, 0, 1, 0};
-    DwmExtendFrameIntoClientArea(w, &margins);
+    applyRoundedCorners(w);
     tooltipHwnd = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
                                   0, 0, 0, 0, w, nullptr, GetModuleHandleW(nullptr), nullptr);
     for (int id : {int(SettingsBtn), int(DirPortPill), int(DirResetBtn), int(FooterVersion), int(kPeerNameTooltipId)}) {
@@ -632,16 +939,23 @@ static LRESULT onCreate(HWND w) {
     SetTimer(w, 1, 2000, nullptr);
     SetTimer(w, 3, 8000, nullptr);
     SetTimer(w, 5, (startupManualCheck || startupSilentCheck || startupShowVddGuide) ? 600 : 5000, nullptr);
-    SetTimer(w, 6, 24u * 60u * 60u * 1000u, nullptr);
+    SetTimer(w, 6, 3u * 60u * 1000u, nullptr);
     SetTimer(w, 17, 15000, nullptr);
     refresh();
     beginDiscovery();
     pollRecentStatuses();
+    syncRecordingsDirToHost(prefs.recordingsDir);
     return 0;
 }
 
 static LRESULT onLeftButtonDown(HWND w, LPARAM b) {
     POINT pt{GET_X_LPARAM(b), GET_Y_LPARAM(b)};
+    if (RECT idFrame = wanIdFrameRect(); !IsRectEmpty(&idFrame) && PtInRect(&idFrame, pt)) {
+        SetFocus(wanIdEdit);
+        int len = GetWindowTextLengthW(wanIdEdit);
+        SendMessageW(wanIdEdit, EM_SETSEL, len, len);
+        return 0;
+    }
     if (int rmIdx = hitPeerRemove(pt); rmIdx >= 0) {
         SetFocus(w);
         pressedPeerRemove = rmIdx;
@@ -767,16 +1081,21 @@ static LRESULT onLeftButtonUp(HWND w, LPARAM b) {
 
 static LRESULT onHitTest(HWND w, WPARAM a, LPARAM b) {
     POINT pt{GET_X_LPARAM(b), GET_Y_LPARAM(b)};
-    RECT wr{};
-    GetWindowRect(w, &wr);
+    RECT cr{};
+    GetClientRect(w, &cr);
+    POINT tl{cr.left, cr.top}, br{cr.right, cr.bottom};
+    ClientToScreen(w, &tl);
+    ClientToScreen(w, &br);
     int border = px(5);
-    if (pt.y >= wr.top && pt.y < wr.top + border)
+    if (pt.y >= tl.y && pt.y < tl.y + border)
         return HTTOP;
-    if (pt.y <= wr.bottom && pt.y > wr.bottom - border)
+    if (pt.y <= br.y && pt.y > br.y - border)
         return HTBOTTOM;
     LRESULT hit = DefWindowProcW(w, WM_NCHITTEST, a, b);
     if (hit == HTCLIENT) {
         ScreenToClient(w, &pt);
+        if (RECT idFrame = wanIdFrameRect(); !IsRectEmpty(&idFrame) && PtInRect(&idFrame, pt))
+            return HTCLIENT;
         return hitControl(pt) ? HTCLIENT : HTCAPTION;
     }
     if (hit == HTLEFT || hit == HTRIGHT)
@@ -804,6 +1123,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             reinterpret_cast<HWND>(b) == settingsPinEdit ||
             reinterpret_cast<HWND>(b) == settingsAliasEdit ||
             reinterpret_cast<HWND>(b) == settingsUrlEdit ||
+            reinterpret_cast<HWND>(b) == settingsRecDirEdit ||
             reinterpret_cast<HWND>(b) == recentSearchEdit) {
             HDC hdc = reinterpret_cast<HDC>(a);
             SetTextColor(hdc, ink);
@@ -825,8 +1145,15 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             GetWindowTextW(recentSearchEdit, buf, ARRAYSIZE(buf));
             recentSearchQuery = buf;
             rebuildDisplayRows();
-            recentsScrollX = 0;
+            recentsScrollY = 0;
             render(true);
+            return 0;
+        }
+        if (LOWORD(a) == 7003 && HIWORD(a) == EN_CHANGE && wanIdEdit && IsWindow(wanIdEdit)) {
+            rebuildIdSuggestions();
+            fitWindowHeight();
+            layout();
+            render(false);
             return 0;
         }
         break;
@@ -837,8 +1164,13 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         if (hovered != id) {
             int prev = hovered;
             hovered = id;
-            if (prev) invalidateControl(prev);
-            if (id) invalidateControl(id);
+            if (prev >= FirstPeer || id >= FirstPeer) {
+                startCardAnimTimer();
+                InvalidateRect(w, nullptr, FALSE);
+            } else {
+                if (prev) invalidateControl(prev);
+                if (id) invalidateControl(id);
+            }
         }
         syncPeerNameTooltip(hitPeerName(pt));
         int newStar = hitPeerStar(pt);
@@ -859,24 +1191,37 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         TrackMouseEvent(&track);
         return 0;
     }
+    case WM_NCPAINT:
+        if (win10CustomRounded) return 0;
+        break;
+    case WM_NCACTIVATE:
+        if (win10CustomRounded) return TRUE;
+        break;
     case WM_SETCURSOR: {
         if (LOWORD(b) == HTCLIENT) {
             POINT pt{};
-            if (GetCursorPos(&pt) && ScreenToClient(w, &pt) &&
-                (hitPeerRemove(pt) >= 0 || hitPeerStar(pt) >= 0 || hitPeerRelay(pt) >= 0 || hitPeerName(pt) >= 0)) {
-                SetCursor(LoadCursorW(nullptr, IDC_HAND));
-                return TRUE;
+            if (GetCursorPos(&pt) && ScreenToClient(w, &pt)) {
+                int cid = hitControl(pt);
+                if (cid >= FirstPeer || hitPeerMenu(pt) >= 0 || hitPeerRemove(pt) >= 0 || hitPeerStar(pt) >= 0 ||
+                    hitPeerRelay(pt) >= 0 || hitPeerName(pt) >= 0 ||
+                    (cid >= ConnDiscBtn0 && cid <= SuggestBtn2)) {
+                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                    return TRUE;
+                }
             }
         }
         break;
     }
-    case WM_MOUSELEAVE:
+    case WM_MOUSELEAVE: {
+        bool hadCardHover = (hovered >= FirstPeer);
         hovered = 0;
         hoveredPeerStar = -1;
         hoveredPeerRemove = -1;
         syncPeerNameTooltip(-1);
+        if (hadCardHover) startCardAnimTimer();
         InvalidateRect(w, nullptr, FALSE);
         return 0;
+    }
     case WM_LBUTTONDOWN:
         return onLeftButtonDown(w, b);
     case WM_LBUTTONUP:
@@ -894,6 +1239,12 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         InvalidateRect(w, nullptr, FALSE);
         return 0;
     case WM_KEYDOWN:
+        if (a == 'V' && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 &&
+            shareTab == ShareTab::Wan && !settingsOpen && wanIdEdit && IsWindowVisible(wanIdEdit)) {
+            SetFocus(wanIdEdit);
+            SendMessageW(wanIdEdit, WM_PASTE, 0, 0);
+            return 0;
+        }
         if (a == VK_TAB) {
             auto order = focusOrder();
             std::erase_if(order, [](int id) { return !controls[id].visible || !controls[id].enabled; });
@@ -937,15 +1288,11 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         }
         return 0;
     case WM_MOUSEWHEEL: {
-        POINT pt{GET_X_LPARAM(b), GET_Y_LPARAM(b)};
-        ScreenToClient(w, &pt);
-        const int recTop = px(deviceTop()) - scrollY;
-        const int recBot = recTop + px(devicesCardHeight()) + px(14);
-        int maxRx = maxRecentsScrollX();
+        int maxRy = maxRecentsScrollY();
         int maxVy = maxContentScroll();
-        int delta = MulDiv(GET_WHEEL_DELTA_WPARAM(a), px(72), WHEEL_DELTA);
-        if (!settingsOpen && maxRx > 0 && ((pt.y >= recTop && pt.y <= recBot) || maxVy == 0)) {
-            recentsScrollX = std::clamp(recentsScrollX - delta, 0, maxRx);
+        int delta = MulDiv(GET_WHEEL_DELTA_WPARAM(a), px(56), WHEEL_DELTA);
+        if (!settingsOpen && maxRy > 0) {
+            recentsScrollY = std::clamp(recentsScrollY - delta, 0, maxRy);
             layoutDevices();
             InvalidateRect(w, nullptr, FALSE);
             return 0;
@@ -953,17 +1300,6 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         scrollY = std::clamp(scrollY - MulDiv(GET_WHEEL_DELTA_WPARAM(a), px(48), WHEEL_DELTA), 0, maxVy);
         layout();
         return 0;
-    }
-    case WM_MOUSEHWHEEL: {
-        int maxRx = maxRecentsScrollX();
-        if (maxRx > 0) {
-            int delta = MulDiv(GET_WHEEL_DELTA_WPARAM(a), px(72), WHEEL_DELTA);
-            recentsScrollX = std::clamp(recentsScrollX + delta, 0, maxRx);
-            layoutDevices();
-            InvalidateRect(w, nullptr, FALSE);
-            return 0;
-        }
-        break;
     }
     case WM_NCCALCSIZE: {
         if (a == TRUE) {
@@ -1042,7 +1378,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     case WM_TIMER:
         return handlePanelTimer(w, a);
     case WM_DESTROY:
-        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u, 15u, 16u, 17u})
+        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 18u})
             KillTimer(w, tid);
         if (portWindow && IsWindow(portWindow))
             DestroyWindow(portWindow);

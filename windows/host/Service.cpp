@@ -6,6 +6,7 @@
 #include <objbase.h>
 #include <sddl.h>
 #include <shellapi.h>
+#include <userenv.h>
 #include <wtsapi32.h>
 #include <cstdio>
 #include <string>
@@ -74,6 +75,7 @@ DWORD WINAPI serviceControlHandler(DWORD control, DWORD eventType, LPVOID, LPVOI
         return NO_ERROR;
     case SERVICE_CONTROL_SESSIONCHANGE:
         if (eventType == WTS_CONSOLE_CONNECT || eventType == WTS_CONSOLE_DISCONNECT ||
+            eventType == WTS_REMOTE_CONNECT || eventType == WTS_REMOTE_DISCONNECT ||
             eventType == WTS_SESSION_LOGON || eventType == WTS_SESSION_LOGOFF) {
             if (gSessionEvent) SetEvent(gSessionEvent);
         }
@@ -215,6 +217,28 @@ void invokeSendSas() {
     FreeLibrary(mod);
 }
 
+DWORD pickTargetSessionId() {
+    const DWORD consoleSid = WTSGetActiveConsoleSessionId();
+    PWTS_SESSION_INFOW sessions = nullptr;
+    DWORD count = 0;
+    if (WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &sessions, &count) && sessions) {
+        DWORD activeRdpSid = 0xFFFFFFFF;
+        for (DWORD i = 0; i < count; ++i) {
+            if (sessions[i].SessionId != 0 &&
+                sessions[i].SessionId != consoleSid &&
+                sessions[i].State == WTSActive) {
+                activeRdpSid = sessions[i].SessionId;
+                break;
+            }
+        }
+        WTSFreeMemory(sessions);
+        // When an RDP user is actively connected, host in that live RDP session;
+        // the instant RDP closes (WTS_REMOTE_DISCONNECT), automatically switch back to Console!
+        if (activeRdpSid != 0xFFFFFFFF) return activeRdpSid;
+    }
+    return consoleSid;
+}
+
 VOID WINAPI serviceMain(DWORD, LPWSTR*) {
     gStatusHandle = RegisterServiceCtrlHandlerExW(kServiceName, serviceControlHandler, nullptr);
     if (!gStatusHandle) return;
@@ -238,7 +262,7 @@ VOID WINAPI serviceMain(DWORD, LPWSTR*) {
     DWORD childSession = 0xFFFFFFFF;
     ULONGLONG lastSasMs = 0;
     while (WaitForSingleObject(stopEvt, 0) != WAIT_OBJECT_0) {
-        DWORD active = WTSGetActiveConsoleSessionId();
+        DWORD active = pickTargetSessionId();
         if (active != 0xFFFFFFFF && (!child || active != childSession)) {
             stopChild(child, childStopEvt);
             ResetEvent(childStopEvt);
@@ -701,5 +725,40 @@ int runService() {
         {nullptr, nullptr}
     };
     return StartServiceCtrlDispatcherW(table) ? 0 : 1;
+}
+
+int relaunchPanelInActiveSession() {
+    std::wstring exe = selfExePath();
+    std::wstring dir = executableDirectory();
+    if (exe.empty() || !fs::exists(exe)) return 1;
+
+    // When invoked from an installer running under LocalSystem (e.g. silent auto-update
+    // launched by the AnyMoon Service/Host), launch the Panel as the real logged-in user
+    // in their interactive session so HKCU theme, recents, and Chrome work natively.
+    DWORD sid = pickTargetSessionId();
+    HANDLE userToken = nullptr;
+    if (sid != 0xFFFFFFFF && WTSQueryUserToken(sid, &userToken) && userToken) {
+        WinHandle tok{userToken};
+        LPVOID env = nullptr;
+        CreateEnvironmentBlock(&env, tok, FALSE);
+        std::wstring cmd = L"\"" + exe + L"\" --panel";
+        wchar_t desktop[] = L"winsta0\\default";
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.lpDesktop = desktop;
+        PROCESS_INFORMATION pi{};
+        BOOL ok = CreateProcessAsUserW(
+            tok, nullptr, cmd.data(), nullptr, nullptr, FALSE,
+            CREATE_UNICODE_ENVIRONMENT, env, dir.c_str(), &si, &pi);
+        if (env) DestroyEnvironmentBlock(env);
+        if (ok) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return 0;
+        }
+    }
+    // Normal / elevated interactive user context: launch directly
+    ShellExecuteW(nullptr, L"open", exe.c_str(), L"--panel", dir.c_str(), SW_SHOWNORMAL);
+    return 0;
 }
 } // namespace tv

@@ -1,8 +1,76 @@
 #pragma once
 #include <windows.h>
+#include <wtsapi32.h>
 #include <string>
 
 namespace tv {
+
+inline bool isCurrentSessionDisconnected() {
+    LPWSTR buf = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+                                     WTSConnectState, &buf, &bytes) || !buf) {
+        return false;
+    }
+    const bool disconnected = (bytes >= sizeof(WTS_CONNECTSTATE_CLASS)) &&
+                              (*reinterpret_cast<const WTS_CONNECTSTATE_CLASS*>(buf) == WTSDisconnected);
+    WTSFreeMemory(buf);
+    return disconnected;
+}
+
+inline void drawRdpDisconnectedBanner(HDC hdc, int w, int h) {
+    if (!hdc || w < 64 || h < 64) return;
+    RECT full{0, 0, w, h};
+    HBRUSH bgBr = CreateSolidBrush(RGB(14, 18, 32));
+    FillRect(hdc, &full, bgBr);
+    DeleteObject(bgBr);
+
+    const int cardW = (w > 640) ? 560 : (w - 40);
+    const int cardH = (h > 280) ? 210 : (h - 40);
+    const int cx = (w - cardW) / 2;
+    const int cy = (h - cardH) / 2;
+    HBRUSH cardBr = CreateSolidBrush(RGB(22, 29, 50));
+    HPEN cardPen = CreatePen(PS_SOLID, 2, RGB(99, 102, 241));
+    HGDIOBJ oldBr = SelectObject(hdc, cardBr);
+    HGDIOBJ oldPen = SelectObject(hdc, cardPen);
+    RoundRect(hdc, cx, cy, cx + cardW, cy + cardH, 20, 20);
+    SelectObject(hdc, oldBr);
+    SelectObject(hdc, oldPen);
+    DeleteObject(cardBr);
+    DeleteObject(cardPen);
+
+    SetBkMode(hdc, TRANSPARENT);
+    HFONT fTitle = CreateFontW(-24, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    HFONT fBody = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    HFONT fHint = CreateFontW(-15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    HGDIOBJ oldFont = SelectObject(hdc, fTitle);
+    SetTextColor(hdc, RGB(248, 250, 252));
+    RECT rTitle{cx + 24, cy + 28, cx + cardW - 24, cy + 66};
+    DrawTextW(hdc, L"Windows RDP Session Disconnected", -1, &rTitle, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(hdc, fBody);
+    SetTextColor(hdc, RGB(148, 163, 184));
+    RECT rBody{cx + 28, cy + 72, cx + cardW - 28, cy + 124};
+    DrawTextW(hdc, L"Windows suspends screen rendering when Remote Desktop (RDP) is closed.", -1,
+              &rBody, DT_CENTER | DT_WORDBREAK);
+
+    SelectObject(hdc, fHint);
+    SetTextColor(hdc, RGB(129, 140, 248));
+    RECT rHint{cx + 28, cy + 132, cx + cardW - 28, cy + cardH - 20};
+    DrawTextW(hdc, L"Fix: Open AnyMoon Settings on this PC and turn ON \"Remote Unlock\" to view & unlock without RDP.", -1,
+              &rHint, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+
+    SelectObject(hdc, oldFont);
+    DeleteObject(fTitle);
+    DeleteObject(fBody);
+    DeleteObject(fHint);
+}
 
 struct DesktopSyncState {
     bool changed = false;

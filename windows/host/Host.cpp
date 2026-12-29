@@ -4,13 +4,19 @@
 #include "LanIdDiscovery.h"
 #include "DisplayModes.h"
 #include "Firewall.h"
+#include "I18n.h"
 #include "Service.h"
+#include "SettingsStore.h"
 #include "VirtualDisplay.h"
 #include "WinFs.h"
 #include <algorithm>
 #include <charconv>
 #include <objbase.h>
 #include <roapi.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <userenv.h>
+#include <wtsapi32.h>
 #include <thread>
 #include <vector>
 
@@ -534,6 +540,249 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         reply(res, wanClient.statusDoc(true));
     });
+    server.Post("/api/sessions/disconnect-all", [&](const Req& r, Res& res) {
+        if (!local(r)) return replyError(res, "Local access required.", 403);
+        int count = 0;
+        std::vector<std::shared_ptr<Session>> kicked;
+        {
+            std::lock_guard lock(mutex);
+            count = static_cast<int>(sessions.size());
+            for (auto& [sid, active] : sessions) {
+                if (active.session) kicked.push_back(std::move(active.session));
+            }
+            sessions.clear();
+        }
+        const std::string msg = R"({"type":"peer_disconnected","reason":"host_disconnect"})";
+        for (const auto& s : kicked) {
+            s->sendMessage(msg);
+        }
+        kicked.clear();
+        const int tunnelCount = wanClient.activeTunnelCount();
+        wanClient.disconnectAllSessions();
+        auto doc = MutJsonDoc::object();
+        doc.root().set("ok", true).set("disconnected", count + tunnelCount);
+        reply(res, doc);
+    });
+    server.Post("/api/sessions/disconnect", [&](const Req& r, Res& res) {
+        if (!local(r)) return replyError(res, "Local access required.", 403);
+        auto bodyDoc = parseBody(r.body);
+        std::string targetId = (bodyDoc && bodyDoc.root().isObject()) ? bodyDoc.root().str("id") : std::string();
+        if (targetId.empty()) return replyError(res, "Missing session id", 400);
+        if (targetId == "__tunnel__") {
+            wanClient.disconnectAllSessions();
+            auto doc = MutJsonDoc::object();
+            doc.root().set("ok", true);
+            reply(res, doc);
+            return;
+        }
+        std::shared_ptr<Session> kicked;
+        {
+            std::lock_guard lock(mutex);
+            if (auto it = sessions.find(targetId); it != sessions.end()) {
+                kicked = std::move(it->second.session);
+                sessions.erase(it);
+            }
+        }
+        if (kicked) {
+            kicked->sendMessage(R"({"type":"peer_disconnected","reason":"host_disconnect"})");
+            kicked.reset();
+        }
+        auto doc = MutJsonDoc::object();
+        doc.root().set("ok", true);
+        reply(res, doc);
+    });
+    auto resolveDefaultUserRecDir = [&]() -> std::wstring {
+        auto tryToken = [](HANDLE tok) -> std::wstring {
+            PWSTR docsPath = nullptr;
+            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, tok, &docsPath)) && docsPath) {
+                std::wstring p(docsPath);
+                CoTaskMemFree(docsPath);
+                if (!p.empty() && p.find(L"systemprofile") == std::wstring::npos &&
+                    p.find(L"\\Public\\") == std::wstring::npos) {
+                    return fs::join(p, L"AnyMoon Recorder");
+                }
+            }
+            if (tok) {
+                wchar_t prof[MAX_PATH]{};
+                DWORD len = ARRAYSIZE(prof);
+                if (GetUserProfileDirectoryW(tok, prof, &len) && prof[0]) {
+                    std::wstring p(prof);
+                    if (p.find(L"systemprofile") == std::wstring::npos) {
+                        return fs::join(fs::join(p, L"Documents"), L"AnyMoon Recorder");
+                    }
+                }
+            }
+            return {};
+        };
+        // 1) Active interactive user token (works cleanly even when Host runs as SYSTEM Service)
+        DWORD sid = WTSGetActiveConsoleSessionId();
+        if (sid == 0xFFFFFFFF) {
+            PWTS_SESSION_INFOW sis = nullptr;
+            DWORD cnt = 0;
+            if (WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &sis, &cnt) && sis) {
+                for (DWORD i = 0; i < cnt; ++i) {
+                    if (sis[i].SessionId != 0 && sis[i].State == WTSActive) { sid = sis[i].SessionId; break; }
+                }
+                WTSFreeMemory(sis);
+            }
+        }
+        if (sid != 0xFFFFFFFF) {
+            HANDLE userTok = nullptr;
+            if (WTSQueryUserToken(sid, &userTok) && userTok) {
+                auto found = tryToken(userTok);
+                CloseHandle(userTok);
+                if (!found.empty()) return found;
+            }
+        }
+        // 2) Current process user token / USERPROFILE
+        if (auto found = tryToken(nullptr); !found.empty()) return found;
+        wchar_t up[MAX_PATH]{};
+        if (GetEnvironmentVariableW(L"USERPROFILE", up, ARRAYSIZE(up)) > 0 && up[0]) {
+            std::wstring p(up);
+            if (p.find(L"systemprofile") == std::wstring::npos) {
+                return fs::join(fs::join(p, L"Documents"), L"AnyMoon Recorder");
+            }
+        }
+        return L"C:\\Users\\Public\\Documents\\AnyMoon Recorder";
+    };
+    auto resolveRecordingsDir = [&]() -> std::wstring {
+        auto doc = settings::read();
+        if (doc.isObject()) {
+            std::string saved = doc.root().str("recordingsDir");
+            while (!saved.empty() && (saved.front() == ' ' || saved.front() == '\t')) saved.erase(saved.begin());
+            while (!saved.empty() && (saved.back() == ' ' || saved.back() == '\t')) saved.pop_back();
+            if (!saved.empty() &&
+                _stricmp(saved.c_str(), "C:\\Users\\Public\\Documents\\AnyMoon Recorder") != 0) {
+                return i18n::toWide(saved);
+            }
+        }
+        return resolveDefaultUserRecDir();
+    };
+    // Ensure Documents\AnyMoon Recorder exists right on startup (like Camtasia)
+    if (!test) {
+        auto initRecDir = resolveRecordingsDir();
+        if (!initRecDir.empty()) {
+            fs::createDirectories(initRecDir);
+            auto curDoc = settings::read();
+            std::string curSaved = curDoc.isObject() ? curDoc.root().str("recordingsDir") : std::string();
+            if (curSaved.empty() || _stricmp(curSaved.c_str(), "C:\\Users\\Public\\Documents\\AnyMoon Recorder") == 0) {
+                std::string u8 = i18n::toUtf8(initRecDir);
+                settings::update([&](MutJsonVal root) { root.set("recordingsDir", u8); });
+            }
+        }
+    }
+    server.Post("/api/recordings/open", [&](const Req& r, Res& res) {
+        if (!local(r)) return replyError(res, "Local access required.", 403);
+        std::wstring dirW = resolveRecordingsDir();
+        fs::createDirectories(dirW);
+        std::wstring target = dirW;
+        if (auto bodyDoc = parseBody(r.body); bodyDoc && bodyDoc.root().isObject()) {
+            std::string p = bodyDoc.root().str("path");
+            if (!p.empty()) {
+                std::wstring pw = i18n::toWide(p);
+                if (fs::exists(pw)) target = pw;
+            }
+        }
+        std::wstring args = fs::isRegularFile(target) ? (L"/select,\"" + target + L"\"") : (L"\"" + target + L"\"");
+        HANDLE userTok = nullptr;
+        DWORD sid = WTSGetActiveConsoleSessionId();
+        bool launched = false;
+        if (sid != 0xFFFFFFFF && WTSQueryUserToken(sid, &userTok) && userTok) {
+            std::wstring cmd = L"explorer.exe " + args;
+            STARTUPINFOW si{sizeof(si)};
+            wchar_t desk[] = L"winsta0\\default";
+            si.lpDesktop = desk;
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessAsUserW(userTok, nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                                     0, nullptr, dirW.c_str(), &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                launched = true;
+            }
+            CloseHandle(userTok);
+        }
+        if (!launched) {
+            ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), dirW.c_str(), SW_SHOWNORMAL);
+        }
+        auto out = MutJsonDoc::object();
+        out.root().set("ok", true).set("dir", i18n::toUtf8(dirW));
+        reply(res, out);
+    });
+    server.Post("/api/recordings/config", [&](const Req& r, Res& res) {
+        if (!local(r)) return replyError(res, "Local access required.", 403);
+        auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Expected a JSON object", 400);
+        std::string dirUtf8 = bodyDoc.root().str("recordingsDir");
+        while (!dirUtf8.empty() && (dirUtf8.front() == ' ' || dirUtf8.front() == '\t')) dirUtf8.erase(dirUtf8.begin());
+        while (!dirUtf8.empty() && (dirUtf8.back() == ' ' || dirUtf8.back() == '\t')) dirUtf8.pop_back();
+        if (dirUtf8.empty()) {
+            dirUtf8 = i18n::toUtf8(resolveRecordingsDir());
+        }
+        std::wstring dirW = i18n::toWide(dirUtf8);
+        fs::createDirectories(dirW);
+        std::string err;
+        if (!settings::update([&](MutJsonVal root) { root.set("recordingsDir", dirUtf8); }, &err)) {
+            return replyError(res, err.empty() ? "Could not save recordings folder" : err, 500);
+        }
+        auto out = MutJsonDoc::object();
+        out.root().set("ok", true).set("recordingsDir", dirUtf8);
+        reply(res, out);
+    });
+    server.Post("/api/recordings/save", [&](const Req& r, Res& res, const http::ContentReader& reader) {
+        if (!local(r)) return replyError(res, "Local access required.", 403);
+        std::string rawName = r.get_header_value("X-Recording-Filename");
+        std::string safeName;
+        safeName.reserve(128);
+        for (unsigned char ch : rawName) {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-') {
+                safeName.push_back(static_cast<char>(ch));
+                if (safeName.size() >= 120) break;
+            }
+        }
+        while (!safeName.empty() && safeName.front() == '.') safeName.erase(safeName.begin());
+        auto endsWithCI = [](const std::string& s, const char* suf) {
+            size_t sl = std::strlen(suf);
+            if (s.size() < sl) return false;
+            return _stricmp(s.c_str() + s.size() - sl, suf) == 0;
+        };
+        if (safeName.empty() || safeName.find("..") != std::string::npos ||
+            (!endsWithCI(safeName, ".webm") && !endsWithCI(safeName, ".mp4") && !endsWithCI(safeName, ".png"))) {
+            safeName = "anymoon-recording.webm";
+        }
+        std::wstring dirW = resolveRecordingsDir();
+        fs::createDirectories(dirW);
+        std::wstring fullPath = fs::join(dirW, i18n::toWide(safeName));
+        HANDLE fh = CreateFileW(fullPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (fh == INVALID_HANDLE_VALUE) {
+            return replyError(res, "Could not create recording file in target folder.", 500);
+        }
+        constexpr uint64_t kMaxRecordingBytes = 2ULL * 1024ULL * 1024ULL * 1024ULL;
+        uint64_t totalBytes = 0;
+        bool writeFailed = false;
+        reader([&](const char* data, size_t len) -> bool {
+            if (len == 0) return true;
+            if (totalBytes + len > kMaxRecordingBytes) { writeFailed = true; return false; }
+            DWORD written = 0;
+            if (!WriteFile(fh, data, static_cast<DWORD>(len), &written, nullptr) || written != len) {
+                writeFailed = true;
+                return false;
+            }
+            totalBytes += written;
+            return true;
+        });
+        CloseHandle(fh);
+        if (writeFailed || totalBytes == 0) {
+            DeleteFileW(fullPath.c_str());
+            return replyError(res, "Failed writing recording data to disk.", 500);
+        }
+        auto out = MutJsonDoc::object();
+        out.root().set("ok", true)
+                  .set("path", i18n::toUtf8(fullPath))
+                  .set("bytes", static_cast<double>(totalBytes));
+        reply(res, out);
+    });
     if (port == 0) port = server.bind_to_any_port("127.0.0.1");
     else if (!server.bind_to_port("127.0.0.1", port)) port = -1;
     if (port <= 0) {
@@ -626,8 +875,19 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 rtc.ensureHevcSupported();
                 if (SUCCEEDED(hrCom)) CoUninitialize();
             }
-            if (!test && (ticks == 50 || ticks % 108000 == 0)) {
+            if (!test && (ticks == 40 || ticks % 720 == 0)) {
                 updaterMgr.checkAsync(resolvedLanguage(), skippedUpdateVersion());
+            }
+            static std::string lastAutoUpdateAttemptVer;
+            if (!test && !hasSessions && ticks % 40 == 0) {
+                auto usnap = updaterMgr.snapshot();
+                if (usnap.phase == updater::RemotePhase::Available &&
+                    !usnap.available.empty() &&
+                    usnap.available != lastAutoUpdateAttemptVer) {
+                    lastAutoUpdateAttemptVer = usnap.available;
+                    bool panelOpen = (FindWindowW(L"AnyMoon.NativePanel", nullptr) != nullptr);
+                    updaterMgr.installAvailable(panelOpen, 0);
+                }
             }
             if (hasSessions && ticks % 2 == 0) {
                 if (auto event = transfer.pollClipboard()) {

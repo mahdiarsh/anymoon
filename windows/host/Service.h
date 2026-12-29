@@ -33,4 +33,5 @@ int startService();
 int requestStartService();
 ServiceStartResult ensureServiceRunning(bool allowElevation, const std::atomic_bool* cancel = nullptr);
 int runService();
+int relaunchPanelInActiveSession();
 }

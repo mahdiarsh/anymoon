@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version string (e.g. 2.0.15)'
+        description: 'Version string (e.g. 2.0.43)'
         required: false
-        default: '2.0.15'
+        default: '2.0.43'
 
 permissions:
   contents: write
@@ -123,9 +123,46 @@ jobs:
           path: dist/AnyMoon-macos-*
           if-no-files-found: error
 
+  package-server:
+    name: Package Self-Hosted Server
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
+            VER="${{ inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Run server tests
+        run: node --test rendezvous-server/test/signaling.test.mjs
+
+      - name: Package AnyMoon-server-${{ steps.meta.outputs.version }}.tar.gz
+        run: |
+          mkdir -p dist/anymoon-server
+          cp -r rendezvous-server/src rendezvous-server/web-portal rendezvous-server/systemd rendezvous-server/test dist/anymoon-server/
+          cp rendezvous-server/package.json rendezvous-server/Dockerfile rendezvous-server/install.sh rendezvous-server/README.md dist/anymoon-server/
+          mkdir -p dist/anymoon-server/updates
+          chmod +x dist/anymoon-server/install.sh
+          tar -C dist -czf "dist/AnyMoon-server-${{ steps.meta.outputs.version }}.tar.gz" anymoon-server
+          ls -lh "dist/AnyMoon-server-${{ steps.meta.outputs.version }}.tar.gz"
+
+      - name: Upload server artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: anymoon-server
+          path: dist/AnyMoon-server-*.tar.gz
+          if-no-files-found: error
+
   attach-to-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux, build-macos]
+    needs: [build-linux, build-macos, package-server]
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
@@ -133,11 +170,12 @@ jobs:
         with:
           path: release-assets
 
-      - name: Attach Linux & macOS builds to GitHub Release
+      - name: Attach Linux, macOS & Server builds to GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           files: |
             release-assets/linux-x64/*
             release-assets/macos-arm64/*
+            release-assets/anymoon-server/*
           draft: false
           generate_release_notes: false

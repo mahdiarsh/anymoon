@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
-set(ANYMOON_VERSION "2.0.15" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
+set(ANYMOON_DEFAULT_VERSION "2.0.43")
+if(NOT DEFINED ENV{CI})
+  set(ANYMOON_VERSION "${ANYMOON_DEFAULT_VERSION}" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)" FORCE)
+else()
+  set(ANYMOON_VERSION "${ANYMOON_DEFAULT_VERSION}" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
+endif()
 string(REGEX REPLACE "^[vV]" "" _tv_ver "${ANYMOON_VERSION}")
 if(_tv_ver MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
   set(TV_NUMERIC_VERSION "${CMAKE_MATCH_1}")
@@ -71,7 +76,7 @@ target_compile_definitions(media PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UN
 if(MSVC)
   target_link_options(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
 endif()
-target_link_libraries(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> advapi32 d3d11 d3dcompiler dxgi shcore windowsapp mfplat mfuuid ole32 oleaut32)
+target_link_libraries(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> advapi32 d3d11 d3dcompiler dxgi shcore windowsapp mfplat mfuuid ole32 oleaut32 wtsapi32)
 add_executable(anymoon-probe EXCLUDE_FROM_ALL host/probe.cpp)
 target_link_libraries(anymoon-probe PRIVATE media)
 
@@ -153,7 +158,7 @@ add_library(host STATIC
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
 )
-target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi newdev windowscodecs powrprof)
+target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi newdev windowscodecs powrprof userenv)
 target_include_directories(host PRIVATE ../shared)
 
 add_executable(AnyMoon WIN32

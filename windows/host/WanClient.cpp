@@ -2,6 +2,9 @@
 #include "DirectNetwork.h"
 #include "I18n.h"
 #include "LanIdDiscovery.h"
+#include "Service.h"
+#include "media/DesktopSync.h"
+#include "rtc/MicPlayer.h"
 #include "SettingsStore.h"
 #include "AnyRendezvous.h"
 #include <windows.h>
@@ -34,7 +37,30 @@ std::string base64Encode(const uint8_t* data, size_t len) {
     return out;
 }
 
-RECT resolveMonitorRectById(const std::string& displayId) {
+RECT resolveMonitorRectById(const std::string& displayId, const WanCallbacks* cb = nullptr) {
+    // Prefer the exact DXGI display bounds reported by availableDisplays() so
+    // monitor indices always match WebRTC and the Monitor 1/2 switcher badges.
+    if (cb && cb->availableDisplays) {
+        std::vector<Display> displays = cb->availableDisplays();
+        for (const auto& d : displays) {
+            if (d.id == displayId && d.bounds.right > d.bounds.left && d.bounds.bottom > d.bounds.top) {
+                return d.bounds;
+            }
+        }
+        if (!displays.empty() && displayId.size() > 8 && displayId.rfind("display-", 0) == 0) {
+            size_t idx = static_cast<size_t>(std::max(0, std::atoi(displayId.c_str() + 8)));
+            if (idx < displays.size() &&
+                displays[idx].bounds.right > displays[idx].bounds.left &&
+                displays[idx].bounds.bottom > displays[idx].bounds.top) {
+                return displays[idx].bounds;
+            }
+        }
+        if (!displays.empty() &&
+            displays[0].bounds.right > displays[0].bounds.left &&
+            displays[0].bounds.bottom > displays[0].bounds.top) {
+            return displays[0].bounds;
+        }
+    }
     struct EnumCtx {
         int wantIdx = 0;
         int curIdx = 0;
@@ -67,7 +93,8 @@ RECT resolveMonitorRectById(const std::string& displayId) {
     return ctx.rect;
 }
 
-bool captureMonitorJpegBase64(const RECT& monRect, int maxW, int& outW, int& outH, std::string& outB64) {
+bool captureMonitorJpegBase64(const RECT& monRect, int maxW, int& outW, int& outH, std::string& outB64, bool hasPrevFrame = false) {
+    syncThreadInputDesktop();
     int srcW = monRect.right - monRect.left;
     int srcH = monRect.bottom - monRect.top;
     if (srcW <= 0 || srcH <= 0) return false;
@@ -97,24 +124,30 @@ bool captureMonitorJpegBase64(const RECT& monRect, int maxW, int& outW, int& out
         return false;
     }
     HGDIOBJ oldObj = SelectObject(hdcMem, hbm);
-    if (dstW == srcW && dstH == srcH) {
-        BitBlt(hdcMem, 0, 0, dstW, dstH, hdcScreen, monRect.left, monRect.top, SRCCOPY | CAPTUREBLT);
+    const bool rdpDisconnected = isCurrentSessionDisconnected();
+    if (rdpDisconnected) {
+        drawRdpDisconnectedBanner(hdcMem, dstW, dstH);
     } else {
-        SetStretchBltMode(hdcMem, HALFTONE);
-        StretchBlt(hdcMem, 0, 0, dstW, dstH, hdcScreen, monRect.left, monRect.top, srcW, srcH, SRCCOPY | CAPTUREBLT);
-    }
-    // Draw live mouse cursor onto the tunnel frame so the viewer always sees it
-    CURSORINFO ci{sizeof(ci)};
-    if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor) {
-        ICONINFO ii{};
-        if (GetIconInfo(ci.hCursor, &ii)) {
-            int cx = ((ci.ptScreenPos.x - monRect.left - int(ii.xHotspot)) * dstW) / srcW;
-            int cy = ((ci.ptScreenPos.y - monRect.top - int(ii.yHotspot)) * dstH) / srcH;
-            DrawIconEx(hdcMem, cx, cy, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
-            if (ii.hbmMask) DeleteObject(ii.hbmMask);
-            if (ii.hbmColor) DeleteObject(ii.hbmColor);
+        if (dstW == srcW && dstH == srcH) {
+            BitBlt(hdcMem, 0, 0, dstW, dstH, hdcScreen, monRect.left, monRect.top, SRCCOPY | CAPTUREBLT);
+        } else {
+            SetStretchBltMode(hdcMem, HALFTONE);
+            StretchBlt(hdcMem, 0, 0, dstW, dstH, hdcScreen, monRect.left, monRect.top, srcW, srcH, SRCCOPY | CAPTUREBLT);
+        }
+        // Draw live mouse cursor onto the tunnel frame so the viewer always sees it
+        CURSORINFO ci{sizeof(ci)};
+        if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor) {
+            ICONINFO ii{};
+            if (GetIconInfo(ci.hCursor, &ii)) {
+                int cx = ((ci.ptScreenPos.x - monRect.left - int(ii.xHotspot)) * dstW) / srcW;
+                int cy = ((ci.ptScreenPos.y - monRect.top - int(ii.yHotspot)) * dstH) / srcH;
+                DrawIconEx(hdcMem, cx, cy, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+                if (ii.hbmMask) DeleteObject(ii.hbmMask);
+                if (ii.hbmColor) DeleteObject(ii.hbmColor);
+            }
         }
     }
+    GdiFlush();
     SelectObject(hdcMem, oldObj);
     DeleteDC(hdcMem);
     ReleaseDC(nullptr, hdcScreen);
@@ -124,14 +157,23 @@ bool captureMonitorJpegBase64(const RECT& monRect, int maxW, int& outW, int& out
     const UINT stride24 = (static_cast<UINT>(dstW) * 3u + 3u) & ~3u;
     std::vector<uint8_t> bgr24(static_cast<size_t>(stride24) * static_cast<size_t>(dstH));
     const uint8_t* srcBase = reinterpret_cast<const uint8_t*>(bits);
+    bool anyNonBlack = rdpDisconnected;
     for (int y = 0; y < dstH; ++y) {
         const uint8_t* srcRow = srcBase + static_cast<size_t>(y) * static_cast<size_t>(dstW) * 4u;
         uint8_t* dstRow = bgr24.data() + static_cast<size_t>(y) * stride24;
         for (int x = 0; x < dstW; ++x) {
-            dstRow[x * 3 + 0] = srcRow[x * 4 + 0]; // B
-            dstRow[x * 3 + 1] = srcRow[x * 4 + 1]; // G
-            dstRow[x * 3 + 2] = srcRow[x * 4 + 2]; // R
+            const uint8_t b = srcRow[x * 4 + 0];
+            const uint8_t g = srcRow[x * 4 + 1];
+            const uint8_t r = srcRow[x * 4 + 2];
+            if (b | g | r) anyNonBlack = true;
+            dstRow[x * 3 + 0] = b;
+            dstRow[x * 3 + 1] = g;
+            dstRow[x * 3 + 2] = r;
         }
+    }
+    if (!anyNonBlack && hasPrevFrame && GetSystemMetrics(SM_REMOTESESSION) != 0) {
+        DeleteObject(hbm);
+        return false;
     }
 
     // Encode 24bpp BGR buffer to JPEG via WIC
@@ -155,7 +197,7 @@ bool captureMonitorJpegBase64(const RECT& monRect, int maxW, int& outW, int& out
             opt.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
             VARIANT var{};
             var.vt = VT_R4;
-            var.fltVal = 0.85f;
+            var.fltVal = 0.74f;
             props->Write(1, &opt, &var);
         }
         WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
@@ -194,8 +236,33 @@ bool captureMonitorJpegBase64(const RECT& monRect, int maxW, int& outW, int& out
     return ok;
 }
 
+std::atomic<DWORD> gLastTunnelWriteClipSeq{0};
+
+std::string readTunnelClipboardUtf8() {
+    if (!OpenClipboard(nullptr)) return {};
+    std::string out;
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    if (hData) {
+        const wchar_t* wstr = static_cast<const wchar_t*>(GlobalLock(hData));
+        if (wstr) {
+            int wlen = static_cast<int>(wcsnlen(wstr, 16384));
+            if (wlen > 0) {
+                int ulen = WideCharToMultiByte(CP_UTF8, 0, wstr, wlen, nullptr, 0, nullptr, nullptr);
+                if (ulen > 0 && ulen <= 49152) {
+                    out.resize(static_cast<size_t>(ulen));
+                    WideCharToMultiByte(CP_UTF8, 0, wstr, wlen, out.data(), ulen, nullptr, nullptr);
+                }
+            }
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
+
 void injectTunnelInput(const RECT& monRect, const char* rawJson) {
     if (!rawJson) return;
+    syncThreadInputDesktop();
     auto doc = JsonDoc::parse(rawJson);
     if (!doc || !doc.root().isObject()) return;
     const auto r = doc.root();
@@ -229,6 +296,14 @@ void injectTunnelInput(const RECT& monRect, const char* rawJson) {
         in.mi.dwFlags = MOUSEEVENTF_WHEEL;
         in.mi.mouseData = static_cast<DWORD>(static_cast<LONG>(-dy * 120.0));
         SendInput(1, &in, sizeof(in));
+    } else if (kind == "sas") {
+        triggerRemoteSas();
+    } else if (kind == "mic_audio") {
+        const std::string pcm = r.str("pcm");
+        const uint32_t rate = static_cast<uint32_t>(std::max(8000.0, r.num("rate", 16000.0)));
+        if (!pcm.empty()) {
+            sharedMicPlayer().playBase64Pcm16(pcm, rate);
+        }
     } else if (kind == "key") {
         std::string action = r.str("action");
         WORD vk = static_cast<WORD>(r.num("vk", 0));
@@ -238,6 +313,35 @@ void injectTunnelInput(const RECT& monRect, const char* rawJson) {
             in.ki.wVk = vk;
             in.ki.dwFlags = (action == "up") ? KEYEVENTF_KEYUP : 0;
             SendInput(1, &in, sizeof(in));
+        }
+    } else if (kind == "clipboard") {
+        const std::string text = r.str("text");
+        if (!text.empty() && text.size() <= 65536) {
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+            if (wlen > 0 && OpenClipboard(nullptr)) {
+                EmptyClipboard();
+                HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (static_cast<size_t>(wlen) + 1) * sizeof(wchar_t));
+                if (hMem) {
+                    wchar_t* dst = static_cast<wchar_t*>(GlobalLock(hMem));
+                    if (dst) {
+                        MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), dst, wlen);
+                        dst[wlen] = L'\0';
+                        GlobalUnlock(hMem);
+                        SetClipboardData(CF_UNICODETEXT, hMem);
+                    } else {
+                        GlobalFree(hMem);
+                    }
+                }
+                CloseClipboard();
+                gLastTunnelWriteClipSeq.store(GetClipboardSequenceNumber(), std::memory_order_release);
+                // Trigger native Ctrl+V so any app pastes immediately
+                INPUT keys[4]{};
+                keys[0].type = INPUT_KEYBOARD; keys[0].ki.wVk = VK_CONTROL;
+                keys[1].type = INPUT_KEYBOARD; keys[1].ki.wVk = 'V';
+                keys[2].type = INPUT_KEYBOARD; keys[2].ki.wVk = 'V'; keys[2].ki.dwFlags = KEYEVENTF_KEYUP;
+                keys[3].type = INPUT_KEYBOARD; keys[3].ki.wVk = VK_CONTROL; keys[3].ki.dwFlags = KEYEVENTF_KEYUP;
+                SendInput(4, keys, sizeof(INPUT));
+            }
         }
     } else if (kind == "text") {
         const std::string text = r.str("text");
@@ -414,7 +518,23 @@ ParsedWsUrl parseWsUrl(const std::string& rawUrl) {
     return out;
 }
 
-static bool showIncomingConnectionDialog(const std::wstring& callerName) {
+static std::mutex gIncomingDlgMu;
+std::vector<HWND> gActiveIncomingDlgs;
+
+void dismissAllIncomingPopups() {
+    std::vector<HWND> toClose;
+    {
+        std::lock_guard lk(gIncomingDlgMu);
+        toClose = gActiveIncomingDlgs;
+    }
+    for (HWND h : toClose) {
+        if (h && IsWindow(h)) {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+        }
+    }
+}
+
+bool showIncomingConnectionDialog(const std::wstring& callerName) {
     struct IncomingCtx {
         std::wstring caller;
         bool accepted = false;
@@ -583,6 +703,10 @@ static bool showIncomingConnectionDialog(const std::wstring& callerName) {
         WS_POPUP | WS_VISIBLE,
         x, y, dlgW, dlgH, nullptr, nullptr, GetModuleHandleW(nullptr), &ctx);
     if (!dlg) return false;
+    {
+        std::lock_guard lk(gIncomingDlgMu);
+        gActiveIncomingDlgs.push_back(dlg);
+    }
     BOOL dark = TRUE;
     DwmSetWindowAttribute(dlg, 20, &dark, sizeof dark);
     DWORD corner = 2;
@@ -603,6 +727,11 @@ static bool showIncomingConnectionDialog(const std::wstring& callerName) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+    {
+        std::lock_guard lk(gIncomingDlgMu);
+        gActiveIncomingDlgs.erase(std::remove(gActiveIncomingDlgs.begin(), gActiveIncomingDlgs.end(), dlg),
+                                  gActiveIncomingDlgs.end());
     }
     return ctx.accepted;
 }
@@ -788,6 +917,23 @@ bool WanClient::regenerateId(std::string* err) {
     return applyConfig(cur, !testMode_, true, err);
 }
 
+void WanClient::disconnectAllSessions() {
+    tunnelStopReq_.store(true, std::memory_order_release);
+}
+
+std::string WanClient::connectedCallerName() const {
+    std::lock_guard lock(mu_);
+    return lastCallerName_;
+}
+
+std::string WanClient::callerNameForSession(const std::string& hostKey) const {
+    std::lock_guard lock(mu_);
+    if (auto it = sessionCallers_.find(hostKey); it != sessionCallers_.end()) {
+        return it->second;
+    }
+    return {};
+}
+
 void WanClient::writeStatus(MutJsonVal out, bool includePin) const {
     std::lock_guard lock(mu_);
     out.set("enabled", cfg_.enabled)
@@ -925,9 +1071,10 @@ bool WanClient::runSingleConnection() {
     }
 
     activeWs_.store(hWs, std::memory_order_release);
-    // Disable HTTP receive timeout on the upgraded WebSocket so idle control connections never drop at 30s.
-    DWORD noTimeout = 0;
-    WinHttpSetOption(hWs, WINHTTP_OPTION_RECEIVE_TIMEOUT, &noTimeout, sizeof(noTimeout));
+    // Use a finite 45s receive timeout (server sends heartbeat_ack every ~15s) so a
+    // half-open/zombie NAT socket can never stay hung forever waiting on WinHttpWebSocketReceive.
+    DWORD recvTimeoutMs = 45000;
+    WinHttpSetOption(hWs, WINHTTP_OPTION_RECEIVE_TIMEOUT, &recvTimeoutMs, sizeof(recvTimeoutMs));
 
     struct ConnCtx {
         WanClient* self;
@@ -938,6 +1085,7 @@ bool WanClient::runSingleConnection() {
         std::mutex wsSendMu;
         std::unordered_map<std::string, std::string> pendingChallenges;
         std::unordered_map<std::string, std::string> pendingCallers;
+        std::unordered_map<std::string, std::string> authedCallers;
         std::unordered_map<std::string, std::string> sessionKeys; // rvSessionId -> Host SessionMap key
         // Reverse WSS Tunnel fallback state (only active when firewall blocks UDP)
         std::mutex tunnelMu;
@@ -959,6 +1107,11 @@ bool WanClient::runSingleConnection() {
             ctx.popupGuard->ctx = nullptr;
         }
         ctx.tunnelRunning.store(false, std::memory_order_release);
+        ctx.self->tunnelActive_.store(false, std::memory_order_release);
+        {
+            std::lock_guard lock(ctx.self->mu_);
+            ctx.self->lastCallerName_.clear();
+        }
         if (ctx.tunnelThread.joinable()) ctx.tunnelThread.join();
     };
     ctx.self = this;
@@ -1048,6 +1201,10 @@ bool WanClient::runSingleConnection() {
             callerName = cit->second;
             c->pendingCallers.erase(cit);
         }
+        {
+            std::lock_guard lock(c->self->mu_);
+            c->self->lastCallerName_ = callerName;
+        }
 
         std::string curPin;
         {
@@ -1082,7 +1239,10 @@ bool WanClient::runSingleConnection() {
             tail_rv_send_auth_result(&target->rv, sidStr.c_str(), true, nullptr, nullptr, dispJson.c_str());
         };
 
+        c->authedCallers[sessionId] = callerName;
         if (!emptyHmac && hasPin && tail_rv_verify_pin_hmac(&c->rv, sessionId, challenge.c_str(), hmacHex)) {
+            // Authenticated directly via password: dismiss any open Accept/Decline popup immediately!
+            dismissAllIncomingPopups();
             finishAuthAccept(c, sessionId);
             return;
         }
@@ -1161,6 +1321,10 @@ bool WanClient::runSingleConnection() {
             return;
         }
         c->sessionKeys[sessionId] = hostKey;
+        if (auto acIt = c->authedCallers.find(sessionId); acIt != c->authedCallers.end()) {
+            std::lock_guard lock(c->self->mu_);
+            c->self->sessionCallers_[hostKey] = acIt->second;
+        }
         if (!srflx.empty()) {
             std::lock_guard lock(c->self->mu_);
             c->self->srflx_ = srflx;
@@ -1177,8 +1341,13 @@ bool WanClient::runSingleConnection() {
     };
     rvCb.on_peer_disconnected = [](void* ud, const char* sessionId, const char*) {
         auto* c = static_cast<ConnCtx*>(ud);
+        c->authedCallers.erase(sessionId);
         auto it = c->sessionKeys.find(sessionId);
         if (it != c->sessionKeys.end()) {
+            {
+                std::lock_guard lock(c->self->mu_);
+                c->self->sessionCallers_.erase(it->second);
+            }
             if (c->self->cb_.closeSession) c->self->cb_.closeSession(it->second);
             c->sessionKeys.erase(it);
         }
@@ -1203,28 +1372,61 @@ bool WanClient::runSingleConnection() {
             std::lock_guard lk(c->tunnelMu);
             c->tunnelSessionId = sessionId;
             c->tunnelDisplayId = (displayId && displayId[0]) ? displayId : "display-0";
-            c->tunnelFps = std::clamp(fps, 3, 15);
+            c->tunnelFps = std::clamp(fps, 3, 20);
             if (alreadyRunning) return; // Instant monitor switch inside existing tunnel thread!
         }
         if (c->tunnelThread.joinable()) c->tunnelThread.join();
         c->tunnelRunning.store(true, std::memory_order_release);
+        c->self->tunnelStopReq_.store(false, std::memory_order_release);
+        c->self->tunnelActive_.store(true, std::memory_order_release);
         c->tunnelThread = std::thread([c] {
             HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             std::string lastSentB64;
             int lastSentCnt = 0;
+            DWORD lastClipSeq = GetClipboardSequenceNumber();
             while (c->tunnelRunning.load(std::memory_order_acquire) && !c->self->stopping_.load(std::memory_order_acquire)) {
+                if (c->self->tunnelStopReq_.exchange(false, std::memory_order_acq_rel)) {
+                    std::string sidStop;
+                    {
+                        std::lock_guard lk(c->tunnelMu);
+                        sidStop = c->tunnelSessionId;
+                    }
+                    if (!sidStop.empty()) {
+                        tail_rv_send_peer_disconnected(&c->rv, sidStop.c_str(), "host_disconnect");
+                    }
+                    c->tunnelRunning.store(false, std::memory_order_release);
+                    break;
+                }
                 std::string sid, disp;
                 int fps = 8;
                 {
                     std::lock_guard lk(c->tunnelMu);
                     sid = c->tunnelSessionId;
                     disp = c->tunnelDisplayId;
-                    fps = std::min(c->tunnelFps, 10);
+                    fps = std::min(c->tunnelFps, 20);
                 }
-                RECT monRect = resolveMonitorRectById(disp);
+                // Sync host clipboard changes -> viewer over Reverse WSS Tunnel
+                DWORD curClipSeq = GetClipboardSequenceNumber();
+                if (curClipSeq != lastClipSeq) {
+                    lastClipSeq = curClipSeq;
+                    if (curClipSeq != gLastTunnelWriteClipSeq.load(std::memory_order_acquire)) {
+                        std::string clipText = readTunnelClipboardUtf8();
+                        if (!clipText.empty()) {
+                            auto cdoc = MutJsonDoc::object();
+                            cdoc.root().set("type", "tunnel_clipboard")
+                                       .set("sessionId", sid)
+                                       .set("text", clipText);
+                            std::string cpayload = cdoc.dump();
+                            std::lock_guard lock(c->wsSendMu);
+                            WinHttpWebSocketSend(c->ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
+                                                 const_cast<char*>(cpayload.data()), static_cast<DWORD>(cpayload.size()));
+                        }
+                    }
+                }
+                RECT monRect = resolveMonitorRectById(disp, &c->self->cb_);
                 int w = 0, h = 0;
                 std::string b64;
-                if (captureMonitorJpegBase64(monRect, 1440, w, h, b64) && !b64.empty()) {
+                if (captureMonitorJpegBase64(monRect, 1440, w, h, b64, !lastSentB64.empty()) && !b64.empty()) {
                     // Skip sending identical frames to save home modem upload bandwidth (force refresh every ~12 ticks).
                     if (b64 != lastSentB64 || lastSentCnt >= 12) {
                         lastSentB64 = b64;
@@ -1249,6 +1451,7 @@ bool WanClient::runSingleConnection() {
                     Sleep(20);
                 }
             }
+            c->self->tunnelActive_.store(false, std::memory_order_release);
             if (SUCCEEDED(coHr)) CoUninitialize();
         });
     };
@@ -1257,6 +1460,7 @@ bool WanClient::runSingleConnection() {
         std::lock_guard lk(c->tunnelMu);
         if (!sessionId || c->tunnelSessionId == sessionId) {
             c->tunnelRunning.store(false, std::memory_order_release);
+            c->self->tunnelActive_.store(false, std::memory_order_release);
         }
     };
     rvCb.on_tunnel_input = [](void* ud, const char* sessionId, const char* rawJson, size_t) {
@@ -1268,26 +1472,41 @@ bool WanClient::runSingleConnection() {
             if (c->tunnelSessionId != sessionId) return;
             disp = c->tunnelDisplayId;
         }
-        injectTunnelInput(resolveMonitorRectById(disp), rawJson);
+        injectTunnelInput(resolveMonitorRectById(disp, &c->self->cb_), rawJson);
     };
 
     tail_rv_init(&ctx.rv, &rvCfg, &rvCb);
 
     std::atomic_bool hbStop{false};
+    std::atomic<ULONGLONG> lastRxMs{GetTickCount64()};
     std::thread hbThread([&] {
+        ULONGLONG lastHbSentMs = GetTickCount64();
         while (!hbStop.load(std::memory_order_acquire) && !stopping_.load(std::memory_order_acquire)) {
-            DWORD interval = ctx.rv.heartbeat_interval_ms ? ctx.rv.heartbeat_interval_ms : 25000u;
-            for (DWORD w = 0; w < interval && !hbStop.load() && !stopping_.load(); w += 200) {
-                Sleep(200);
+            Sleep(500);
+            if (hbStop.load(std::memory_order_acquire) || stopping_.load(std::memory_order_acquire)) break;
+            const ULONGLONG now = GetTickCount64();
+            const DWORD interval = ctx.rv.heartbeat_interval_ms ? std::min<DWORD>(ctx.rv.heartbeat_interval_ms, 15000u) : 15000u;
+            const ULONGLONG staleLimitMs = static_cast<ULONGLONG>(interval) * 2u + 10000u;
+            // Detect silently dropped / half-open NAT sockets quickly (no heartbeat_ack or server traffic)
+            if (ctx.rv.state == TAIL_RV_STATE_CONNECTED && (now - lastRxMs.load(std::memory_order_acquire)) > staleLimitMs) {
+                if (activeWs_.exchange(nullptr, std::memory_order_acq_rel) == hWs) {
+                    WinHttpCloseHandle(hWs);
+                }
+                break;
             }
-            if (hbStop.load() || stopping_.load()) break;
-            if (ctx.rv.state == TAIL_RV_STATE_CONNECTED) {
+            if (ctx.rv.state == TAIL_RV_STATE_CONNECTED && (now - lastHbSentMs) >= interval) {
+                lastHbSentMs = now;
                 std::string nat;
                 {
                     std::lock_guard lock(mu_);
                     nat = srflx_.empty() ? "host" : "srflx";
                 }
-                tail_rv_send_heartbeat(&ctx.rv, nat.c_str(), static_cast<int>(ctx.sessionKeys.size()));
+                if (tail_rv_send_heartbeat(&ctx.rv, nat.c_str(), static_cast<int>(ctx.sessionKeys.size())) != 0) {
+                    if (activeWs_.exchange(nullptr, std::memory_order_acq_rel) == hWs) {
+                        WinHttpCloseHandle(hWs);
+                    }
+                    break;
+                }
             }
         }
     });
@@ -1305,6 +1524,7 @@ bool WanClient::runSingleConnection() {
         if (rc != NO_ERROR || bufType == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) {
             break;
         }
+        lastRxMs.store(GetTickCount64(), std::memory_order_release);
         if (msgBuf.size() + bytesRead > 64 * 1024) {
             break;
         }

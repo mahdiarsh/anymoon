@@ -26,9 +26,16 @@ struct Peer {
 struct DirectAddress {
     std::wstring label, url, shareUrl;
 };
+struct ActiveSessionInfo {
+    std::string id;
+    std::wstring caller;
+    bool operator==(const ActiveSessionInfo &) const = default;
+};
 struct Snapshot {
     std::wstring name, networkError, url;
     int displays = 0, connections = 0;
+    std::wstring connectedPeer;
+    std::vector<ActiveSessionInfo> activeSessions;
     bool reachable = false, login = false, remoteUnlock = false, writeFailed = false;
     bool hasVirtualDisplay = false, vddDriverInstalled = false;
     std::string virtualDisplayId;
@@ -171,8 +178,14 @@ inline Snapshot fetch(std::optional<bool> setting) {
         }
     });
     s.connections = status.i32("connections", 0);
+    s.connectedPeer = wide(status.str("connectedPeer"));
     status["sessions"].forEachArray([&](tv::JsonVal sess) {
         if (!sess.isObject()) return;
+        auto sid = sess.str("id");
+        auto caller = sess.str("caller");
+        if (!sid.empty()) {
+            s.activeSessions.push_back({sid, wide(caller.empty() ? "Remote User" : caller)});
+        }
         auto pid = sess.str("peerId");
         if (!pid.empty()) s.controllingPeerIds.push_back(std::move(pid));
     });

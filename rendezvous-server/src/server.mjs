@@ -38,8 +38,8 @@ export function createRendezvousServer(options = {}) {
   const stunServers = options.stunServers || parseStunServers(process.env.STUN_SERVERS);
   const registry = new RendezvousRegistry({
     stunServers,
-    heartbeatIntervalMs: options.heartbeatIntervalMs || Number(process.env.HEARTBEAT_INTERVAL_MS || 25000),
-    staleTimeoutMs: options.staleTimeoutMs || Number(process.env.STALE_TIMEOUT_MS || 65000),
+    heartbeatIntervalMs: options.heartbeatIntervalMs || Number(process.env.HEARTBEAT_INTERVAL_MS || 15000),
+    staleTimeoutMs: options.staleTimeoutMs || Number(process.env.STALE_TIMEOUT_MS || 38000),
     rateLimits: options.rateLimits,
   });
 

@@ -138,12 +138,14 @@ bool isNewerVersion(const std::string& remote, const std::string& current) {
 bool isInstalledBuild() {
     auto dir = detail::selfExecutableDir();
     if (dir.empty()) return false;
-    if (fs::exists(fs::join(dir, L"Uninstall.exe"))) return true;
+    if (fs::exists(fs::join(dir, L"unins000.exe")) || fs::exists(fs::join(dir, L"Uninstall.exe"))) return true;
     for (HKEY root : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
         auto loc = regReadString(root, L"Software\\AnyMoon", L"InstallLocation");
         if (!loc.empty() && detail::pathsEquivalent(loc, dir)) return true;
         auto uninst = regReadString(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AnyMoon", L"InstallLocation");
         if (!uninst.empty() && detail::pathsEquivalent(uninst, dir)) return true;
+        auto inno = regReadString(root, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8D6B4F3A-2E71-4C9B-9A4D-7F12E8C0A201}_is1", L"InstallLocation");
+        if (!inno.empty() && detail::pathsEquivalent(inno, dir)) return true;
     }
     return false;
 }

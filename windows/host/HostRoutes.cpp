@@ -231,7 +231,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                .set("refreshRate", d.refreshRate).set("primary", d.primary).set("isVirtual", false)
                .set("gpu", d.gpu).set("hdr", d.hdr);
         }
-        payload.set("connections", static_cast<uint64_t>(sessions.size()))
+        const uint64_t tunnelConns = wanClient ? static_cast<uint64_t>(wanClient->activeTunnelCount()) : 0;
+        const std::string connectedPeer = wanClient ? wanClient->connectedCallerName() : std::string();
+        payload.set("connections", static_cast<uint64_t>(sessions.size()) + tunnelConns)
+               .set("connectedPeer", connectedPeer)
                .set("networkError", net.error)
                .set("launchAtLogin", launchAtLogin())
                .set("remoteUnlock", serviceInstalled())
@@ -247,8 +250,19 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             } else if (d.connectedAtMs > lastSessionErrorAtMs) {
                 lastSessionError.clear();
             }
+            std::string caller = wanClient ? wanClient->callerNameForSession(sid) : std::string();
+            if (caller.empty() && !active.direct) {
+                for (const auto& peer : net.peers) {
+                    if (std::find(peer.ips.begin(), peer.ips.end(), active.owner) != peer.ips.end()) {
+                        if (!peer.name.empty()) caller = peer.name;
+                        break;
+                    }
+                }
+            }
+            if (caller.empty()) caller = !active.owner.empty() ? active.owner : "Remote User";
             auto item = sessArr.pushObj();
             item.set("id", sid)
+                .set("caller", caller)
                 .set("direct", active.direct)
                 .set("connectionState", d.connectionState)
                 .set("iceState", d.iceState)
@@ -269,6 +283,13 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                     }
                 }
             }
+        }
+        if (tunnelConns > 0) {
+            auto tItem = sessArr.pushObj();
+            tItem.set("id", "__tunnel__")
+                 .set("caller", connectedPeer.empty() ? "Remote User" : connectedPeer)
+                 .set("direct", false)
+                 .set("tunnel", true);
         }
         if (!lastSessionError.empty()) {
             payload.set("lastSessionError", lastSessionError);

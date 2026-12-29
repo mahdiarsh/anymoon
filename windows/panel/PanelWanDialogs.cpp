@@ -184,7 +184,7 @@ static void drawModernDialogButton(const DRAWITEMSTRUCT *dis, bool isPrimary) {
 
     FillRect(hdc, &rc, dlgBgBrush());
     COLORREF fill = disabled  ? theme.segTrack
-                  : isPrimary ? (pressed ? RGB(67, 56, 202) : RGB(99, 102, 241))
+                  : isPrimary ? (pressed ? RGB(2, 105, 100) : RGB(3, 130, 124))
                               : (pressed ? theme.tint : theme.card);
     COLORREF edge = isPrimary ? fill : theme.line;
     COLORREF textCol = disabled ? theme.muted : (isPrimary ? RGB(255, 255, 255) : theme.ink);
@@ -529,8 +529,23 @@ void showModernAlert(HWND owner, const std::wstring &title, const std::wstring &
         std::wstring title;
         std::wstring body;
         bool isError = false;
+        bool isOffline = false;
         bool done = false;
-    } data{title, body, isError, false};
+        ComPtr<ID2D1Factory> factory;
+        ComPtr<ID2D1DCRenderTarget> rt;
+        ComPtr<ID2D1StrokeStyle> roundSt;
+    };
+    auto containsCI = [](const std::wstring &hay, const wchar_t *needle) {
+        std::wstring lh = hay, ln = needle;
+        for (auto &c : lh) c = towlower(c);
+        for (auto &c : ln) c = towlower(c);
+        return lh.find(ln) != std::wstring::npos;
+    };
+    AlertData data;
+    data.title = title;
+    data.body = body;
+    data.isError = isError;
+    data.isOffline = containsCI(title, L"offline") || containsCI(title, L"unreachable");
 
     static bool registered = false;
     static constexpr wchar_t kCls[] = L"AnyMoon.ModernAlert";
@@ -544,10 +559,22 @@ void showModernAlert(HWND owner, const std::wstring &title, const std::wstring &
                 SetWindowLongPtrW(w, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(d));
                 return TRUE;
             }
+            if (msg == WM_CREATE && d) {
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d->factory.GetAddressOf());
+                if (d->factory) {
+                    auto props = D2D1::RenderTargetProperties(
+                        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
+                    d->factory->CreateDCRenderTarget(&props, d->rt.GetAddressOf());
+                    if (d->rt) d->rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
+                        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                        D2D1_LINE_JOIN_ROUND);
+                    d->factory->CreateStrokeStyle(sp, nullptr, 0, d->roundSt.GetAddressOf());
+                }
+                return 0;
+            }
             if (msg == WM_ERASEBKGND) {
-                RECT rc{};
-                GetClientRect(w, &rc);
-                FillRect(reinterpret_cast<HDC>(wp), &rc, dlgBgBrush());
                 return 1;
             }
             if (msg == WM_PAINT && d) {
@@ -555,56 +582,108 @@ void showModernAlert(HWND owner, const std::wstring &title, const std::wstring &
                 HDC hdc = BeginPaint(w, &ps);
                 RECT rc{};
                 GetClientRect(w, &rc);
-                FillRect(hdc, &rc, dlgBgBrush());
 
-                // Inner rounded card surface
-                HBRUSH cardBr = CreateSolidBrush(theme.card);
-                HPEN linePen = CreatePen(PS_SOLID, 1, theme.line);
-                HGDIOBJ oldBr = SelectObject(hdc, cardBr);
-                HGDIOBJ oldPen = SelectObject(hdc, linePen);
-                RoundRect(hdc, px(14), px(14), rc.right - px(14), rc.bottom - px(14), px(16), px(16));
-                SelectObject(hdc, oldBr);
-                SelectObject(hdc, oldPen);
-                DeleteObject(cardBr);
-                DeleteObject(linePen);
+                auto toD2d = [](COLORREF c, float a = 1.0f) {
+                    return D2D1::ColorF(GetRValue(c) / 255.0f, GetGValue(c) / 255.0f, GetBValue(c) / 255.0f, a);
+                };
 
-                // Status badge circle (red/amber glow + solid dot)
-                COLORREF accentCol = d->isError ? (theme.darkMode ? RGB(248, 113, 113) : RGB(220, 38, 38))
-                                                : (theme.darkMode ? RGB(251, 191, 36) : RGB(217, 119, 6));
-                COLORREF softCol = d->isError ? (theme.darkMode ? RGB(54, 24, 30) : RGB(254, 226, 226))
-                                              : (theme.darkMode ? RGB(56, 44, 18) : RGB(254, 243, 199));
-                int cx = px(44), cy = px(46);
-                HBRUSH sBr = CreateSolidBrush(softCol);
-                HPEN nPen = CreatePen(PS_NULL, 0, softCol);
-                oldBr = SelectObject(hdc, sBr);
-                oldPen = SelectObject(hdc, nPen);
-                Ellipse(hdc, cx - px(14), cy - px(14), cx + px(14), cy + px(14));
-                SelectObject(hdc, oldBr);
-                DeleteObject(sBr);
-                HBRUSH dBr = CreateSolidBrush(accentCol);
-                oldBr = SelectObject(hdc, dBr);
-                Ellipse(hdc, cx - px(5), cy - px(5), cx + px(5), cy + px(5));
-                SelectObject(hdc, oldBr);
-                SelectObject(hdc, oldPen);
-                DeleteObject(dBr);
-                DeleteObject(nPen);
+                bool drewD2d = false;
+                if (d->rt && SUCCEEDED(d->rt->BindDC(hdc, &rc))) {
+                    auto *rt = d->rt.Get();
+                    rt->BeginDraw();
+                    rt->Clear(toD2d(theme.card));
+
+                    // Crisp antialiased rounded outer border matching the main AnyMoon panel
+                    ComPtr<ID2D1SolidColorBrush> borderBr;
+                    rt->CreateSolidColorBrush(toD2d(theme.line), &borderBr);
+                    const float outerR = pxf(12.0f);
+                    rt->DrawRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(0.75f, 0.75f, float(rc.right) - 0.75f, float(rc.bottom) - 0.75f),
+                                          outerR, outerR),
+                        borderBr.Get(), 1.25f);
+
+                    // Clean circular vector badge (38x38 dip, antialiased)
+                    const bool errStyle = d->isError || d->isOffline;
+                    const COLORREF iconCol = errStyle
+                        ? (theme.darkMode ? RGB(248, 113, 113) : RGB(220, 38, 38))
+                        : (theme.darkMode ? RGB(45, 212, 191) : RGB(3, 130, 124));
+                    const COLORREF badgeBg = errStyle
+                        ? (theme.darkMode ? RGB(54, 24, 30) : RGB(254, 242, 242))
+                        : (theme.darkMode ? RGB(13, 48, 46) : RGB(230, 246, 245));
+
+                    const float cx = pxf(40.0f);
+                    const float cy = pxf(44.0f);
+                    const float rad = pxf(19.0f);
+
+                    ComPtr<ID2D1SolidColorBrush> bgBr, ringBr, fgBr;
+                    rt->CreateSolidColorBrush(toD2d(badgeBg), &bgBr);
+                    rt->CreateSolidColorBrush(toD2d(iconCol, theme.darkMode ? 0.35f : 0.24f), &ringBr);
+                    rt->CreateSolidColorBrush(toD2d(iconCol), &fgBr);
+
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), bgBr.Get());
+                    rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), ringBr.Get(), 1.25f);
+
+                    const float sw = std::max(1.8f, pxf(2.1f));
+                    if (!errStyle) {
+                        // Crisp vector Checkmark ✓ (Saved / Default / Success)
+                        rt->DrawLine(D2D1::Point2F(cx - pxf(6.2f), cy + pxf(0.4f)),
+                                     D2D1::Point2F(cx - pxf(1.6f), cy + pxf(5.0f)),
+                                     fgBr.Get(), sw, d->roundSt.Get());
+                        rt->DrawLine(D2D1::Point2F(cx - pxf(1.6f), cy + pxf(5.0f)),
+                                     D2D1::Point2F(cx + pxf(6.8f), cy - pxf(4.6f)),
+                                     fgBr.Get(), sw, d->roundSt.Get());
+                    } else if (d->isOffline) {
+                        // Crisp vector Monitor-Off icon (rounded screen + stand + clean diagonal slash)
+                        const float mw = pxf(15.0f), mh = pxf(10.5f);
+                        const float mx = cx - mw * 0.5f, my = cy - pxf(6.2f);
+                        rt->DrawRoundedRectangle(
+                            D2D1::RoundedRect(D2D1::RectF(mx, my, mx + mw, my + mh), pxf(2.0f), pxf(2.0f)),
+                            fgBr.Get(), std::max(1.5f, pxf(1.7f)), d->roundSt.Get());
+                        // Stand neck & base
+                        rt->DrawLine(D2D1::Point2F(cx, my + mh), D2D1::Point2F(cx, my + mh + pxf(3.2f)),
+                                     fgBr.Get(), std::max(1.5f, pxf(1.7f)), d->roundSt.Get());
+                        rt->DrawLine(D2D1::Point2F(cx - pxf(4.2f), my + mh + pxf(3.2f)),
+                                     D2D1::Point2F(cx + pxf(4.2f), my + mh + pxf(3.2f)),
+                                     fgBr.Get(), std::max(1.5f, pxf(1.7f)), d->roundSt.Get());
+                        // Diagonal slash across monitor
+                        rt->DrawLine(D2D1::Point2F(cx - pxf(7.8f), cy - pxf(7.8f)),
+                                     D2D1::Point2F(cx + pxf(7.8f), cy + pxf(7.8f)),
+                                     bgBr.Get(), sw + pxf(2.0f), d->roundSt.Get());
+                        rt->DrawLine(D2D1::Point2F(cx - pxf(7.5f), cy - pxf(7.5f)),
+                                     D2D1::Point2F(cx + pxf(7.5f), cy + pxf(7.5f)),
+                                     fgBr.Get(), sw, d->roundSt.Get());
+                    } else {
+                        // Crisp vector Exclamation (!) inside badge
+                        rt->DrawLine(D2D1::Point2F(cx, cy - pxf(6.5f)),
+                                     D2D1::Point2F(cx, cy + pxf(1.5f)),
+                                     fgBr.Get(), sw + pxf(0.3f), d->roundSt.Get());
+                        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + pxf(5.8f)), pxf(1.5f), pxf(1.5f)),
+                                        fgBr.Get());
+                    }
+
+                    if (SUCCEEDED(rt->EndDraw())) drewD2d = true;
+                }
+
+                if (!drewD2d) {
+                    FillRect(hdc, &rc, dlgBgBrush());
+                }
 
                 SetBkMode(hdc, TRANSPARENT);
-                HFONT fTitle = CreateFontW(-MulDiv(14, dpi, 96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                HFONT fTitle = CreateFontW(-px(15), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                            DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-                HFONT fBody = CreateFontW(-MulDiv(12, dpi, 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                HFONT fBody = CreateFontW(-px(12), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                           DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
                 HGDIOBJ oldF = SelectObject(hdc, fTitle);
                 SetTextColor(hdc, theme.ink);
-                RECT tr{px(68), px(31), rc.right - px(28), px(60)};
-                DrawTextW(hdc, d->title.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                RECT tr{px(70), px(28), rc.right - px(24), px(60)};
+                DrawTextW(hdc, d->title.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
                 SelectObject(hdc, fBody);
                 SetTextColor(hdc, theme.muted);
-                RECT br{px(30), px(72), rc.right - px(30), rc.bottom - px(62)};
-                DrawTextW(hdc, d->body.c_str(), -1, &br, DT_LEFT | DT_TOP | DT_WORDBREAK);
+                RECT br{px(22), px(74), rc.right - px(24), rc.bottom - px(58)};
+                DrawTextW(hdc, d->body.c_str(), -1, &br, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
 
                 SelectObject(hdc, oldF);
                 DeleteObject(fTitle);
@@ -631,6 +710,12 @@ void showModernAlert(HWND owner, const std::wstring &title, const std::wstring &
                 DestroyWindow(w);
                 return 0;
             }
+            if (msg == WM_DESTROY && d) {
+                d->roundSt.Reset();
+                d->rt.Reset();
+                d->factory.Reset();
+                return 0;
+            }
             return DefWindowProcW(w, msg, wp, lp);
         };
         wc.hInstance = GetModuleHandleW(nullptr);
@@ -641,7 +726,7 @@ void showModernAlert(HWND owner, const std::wstring &title, const std::wstring &
         registered = true;
     }
 
-    int dlgW = px(356), dlgH = px(188);
+    int dlgW = px(356), dlgH = px(180);
     RECT pr{};
     GetWindowRect(owner ? owner : GetDesktopWindow(), &pr);
     int x = pr.left + ((pr.right - pr.left) - dlgW) / 2;
@@ -653,12 +738,19 @@ void showModernAlert(HWND owner, const std::wstring &title, const std::wstring &
         x, y, dlgW, dlgH, nullptr, nullptr, GetModuleHandleW(nullptr), &data);
     if (!dlg) return;
     applyModernDialogTheme(dlg);
+    // Crisp rounded corners on Windows 10 as well as Windows 11
+    DWORD pref = 2;
+    if (FAILED(DwmSetWindowAttribute(dlg, 33, &pref, sizeof(pref)))) {
+        int diam = std::max(18, px(24));
+        HRGN rgn = CreateRoundRectRgn(0, 0, dlgW + 1, dlgH + 1, diam, diam);
+        if (rgn && !SetWindowRgn(dlg, rgn, TRUE)) DeleteObject(rgn);
+    }
 
-    HFONT fBtn = CreateFontW(-MulDiv(12, dpi, 96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+    HFONT fBtn = CreateFontW(-px(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                              DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     HWND okBtn = CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                 dlgW - px(30) - px(88), dlgH - px(28) - px(32), px(88), px(32),
+                                 dlgW - px(22) - px(88), dlgH - px(20) - px(32), px(88), px(32),
                                  dlg, reinterpret_cast<HMENU>(IDOK), GetModuleHandleW(nullptr), nullptr);
     if (okBtn && fBtn) SendMessageW(okBtn, WM_SETFONT, reinterpret_cast<WPARAM>(fBtn), TRUE);
 
@@ -685,11 +777,13 @@ static void postModernAlert(HWND owner, const std::wstring &title, const std::ws
 void connectToWanId(const std::wstring &rawId) {
     std::wstring digits;
     for (wchar_t ch : rawId) {
+        if (ch >= 0x06F0 && ch <= 0x06F9) ch = wchar_t(L'0' + (ch - 0x06F0));
+        else if (ch >= 0x0660 && ch <= 0x0669) ch = wchar_t(L'0' + (ch - 0x0660));
         if (ch >= L'0' && ch <= L'9') digits.push_back(ch);
     }
     if (digits.size() != 9) {
-        MessageBoxW(window, L"Please enter a valid 9-digit Device ID (e.g. 482-915-703).",
-                    L"AnyMoon", MB_ICONWARNING);
+        showModernAlert(window, L"Invalid Device ID",
+                        L"Please enter a valid 9-digit Device ID (e.g. 482-915-703).", true);
         if (wanIdEdit && IsWindow(wanIdEdit)) SetFocus(wanIdEdit);
         return;
     }
@@ -788,7 +882,7 @@ void connectToWanId(const std::wstring &rawId) {
             if (!hasStatusEndpoint) {
                 showModernAlert(owner, L"Device Offline",
                                 L"Cannot verify online status for " + formatted + L" right now. Connection window was not opened.",
-                                false);
+                                true);
                 return;
             }
             if (!deviceOnline) {

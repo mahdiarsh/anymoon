@@ -114,8 +114,8 @@ void fitWindowHeight() {
     int maxAutoPx = std::min(px(kMaxAutoH), std::max(minClientPx, workH - frameY - px(48)));
 
     int desiredClientDip = 82 + int(std::round(desiredCardHeight())) +
-                           (shareTab == ShareTab::Wan ? 102 : 0) +
-                           44 + devicesCardHeight() + 18 + kFooterH;
+                           (shareTab == ShareTab::Wan ? (102 + suggestExtraH() + activeCardExtraH()) : 0) +
+                           44 + desiredRecentsHeightDip() + 14 + kFooterH;
     int targetClientPx = std::clamp(px(desiredClientDip), minClientPx, maxAutoPx);
     if (userResized && targetClientPx < curClientH)
         return;
@@ -158,12 +158,22 @@ void startCardAnimation() {
 }
 
 bool compact() { return width < 448; }
+int suggestExtraH() {
+    if (settingsOpen || shareTab != ShareTab::Wan || idSuggestions.empty()) return 0;
+    const int n = std::min<int>(3, int(idSuggestions.size()));
+    return 10 + 24 + n * 38 + 6;
+}
+int activeCardExtraH() {
+    if (settingsOpen || shareTab != ShareTab::Wan || model.activeSessions.empty()) return 0;
+    const int rows = std::min<int>(4, int(model.activeSessions.size()));
+    return 14 + 34 + rows * 34 + 6;
+}
 int deviceTop() {
-    int extra = (shareTab == ShareTab::Wan) ? 102 : 0;
+    int extra = (shareTab == ShareTab::Wan) ? (102 + suggestExtraH() + activeCardExtraH()) : 0;
     return 82 + int(std::round(currentCardH)) + extra + 44;
 }
-constexpr int kCardGridH = 92;
-constexpr int kCardGridGap = 8;
+constexpr int kCardGridH = 78;
+constexpr int kCardGridGap = 10;
 constexpr int kCardGridCols = 3;
 
 static int recentCardWidthDip() {
@@ -171,24 +181,43 @@ static int recentCardWidthDip() {
     return std::max(120, (availW - kCardGridGap * (kCardGridCols - 1)) / kCardGridCols);
 }
 
-int maxRecentsScrollX() {
-    if (displayRows.size() <= size_t(kCardGridCols)) return 0;
-    const int cardW = recentCardWidthDip();
-    const int totalDip = int(displayRows.size()) * cardW + int(displayRows.size() - 1) * kCardGridGap;
-    const int viewDip = width - 40;
-    return std::max(0, px(totalDip - viewDip));
+int recentsTotalHeightDip() {
+    if (displayRows.empty())
+        return 58;
+    const int rows = int((displayRows.size() + size_t(kCardGridCols) - 1) / size_t(kCardGridCols));
+    return rows * kCardGridH + (rows - 1) * kCardGridGap;
+}
+
+int desiredRecentsHeightDip() {
+    if (displayRows.empty())
+        return 58;
+    // 1 row for 1..3 items; expand to 2 rows when > 3 items, then scroll vertically beyond 2 rows
+    const int visRows = (displayRows.size() > size_t(kCardGridCols)) ? 2 : 1;
+    return visRows * kCardGridH + (visRows - 1) * kCardGridGap;
 }
 
 int devicesCardHeight() {
     if (displayRows.empty())
         return 58;
-    // Always a single horizontal row (scrolls left/right when > 3 cards)
-    return kCardGridH;
+    if (settingsOpen)
+        return desiredRecentsHeightDip();
+    // Responsive viewport: takes remaining height between deviceTop() and footer so top cards
+    // (including Active Connections) stay pinned and ONLY Recent Connections scrolls vertically.
+    const int avail = (height - kFooterH - 14) - deviceTop();
+    return std::max(64, std::min(recentsTotalHeightDip(), avail));
 }
+
+int maxRecentsScrollY() {
+    if (displayRows.empty()) return 0;
+    const int totalDip = recentsTotalHeightDip();
+    const int viewDip = devicesCardHeight();
+    return std::max(0, px(totalDip - viewDip));
+}
+
 int totalContentHeight() {
-    if (settingsOpen) return 928 - kHeaderH;
-    // Content spans from y = kHeaderH to bottom of Recent Connections row + 18dip bottom padding.
-    return (deviceTop() + devicesCardHeight() + 18) - kHeaderH;
+    if (settingsOpen) return 1082 - kHeaderH;
+    // Top cards stay pinned; only fall back to page scroll if window is shorter than top cards + min viewport.
+    return (deviceTop() + devicesCardHeight() + 14) - kHeaderH;
 }
 int maxContentScroll() {
     int viewH = std::max(1, height - kHeaderH - kFooterH);
@@ -211,13 +240,15 @@ void layoutDevices() {
             ShowWindow(recentSearchEdit, SW_HIDE);
         }
     }
-    recentsScrollX = std::clamp(recentsScrollX, 0, maxRecentsScrollX());
+    recentsScrollY = std::clamp(recentsScrollY, 0, maxRecentsScrollY());
     const int cardW = recentCardWidthDip();
     for (size_t i = 0; i < displayRows.size(); ++i) {
-        int x = 20 + int(i) * (cardW + kCardGridGap);
-        int y = deviceTop();
+        int col = int(i) % kCardGridCols;
+        int row = int(i) / kCardGridCols;
+        int x = 20 + col * (cardW + kCardGridGap);
+        int y = deviceTop() + row * (kCardGridH + kCardGridGap);
         putScrollable(FirstPeer + int(i), x, y, cardW, kCardGridH);
-        OffsetRect(&controls[FirstPeer + int(i)].rect, -recentsScrollX, 0);
+        OffsetRect(&controls[FirstPeer + int(i)].rect, 0, -recentsScrollY);
     }
     putScrollable(EmptyLabel, 36, deviceTop() + 13, width - 72, 32);
 }
@@ -327,6 +358,47 @@ void layout() {
         }
     }
 
+    // Live autocomplete suggestion dropdown rows inside Card 2 underneath wanIdEdit
+    {
+        const bool showSugg = (shareTab == ShareTab::Wan) && !settingsOpen && !idSuggestions.empty();
+        const int suggCount = showSugg ? std::min<int>(3, int(idSuggestions.size())) : 0;
+        const int suggIds[3] = {SuggestBtn0, SuggestBtn1, SuggestBtn2};
+        const int dropTop = connectCardTop + 82;
+        for (int i = 0; i < 3; ++i) {
+            if (i < suggCount) {
+                putScrollable(suggIds[i], 40, dropTop + 26 + i * 38, width - 80, 34);
+                const auto &s = idSuggestions[size_t(i)];
+                set(suggIds[i], s.name.empty() ? s.idFormatted : (s.idFormatted + L" — " + s.name));
+                showIfChanged(suggIds[i], true);
+                enableIfChanged(suggIds[i], true);
+            } else {
+                putScrollable(suggIds[i], 0, 0, 0, 0);
+                showIfChanged(suggIds[i], false);
+                enableIfChanged(suggIds[i], false);
+            }
+        }
+    }
+
+    // Active Connections card underneath Card 2 (per-user rows with individual Disconnect buttons)
+    {
+        const bool showAct = (shareTab == ShareTab::Wan) && !settingsOpen && !model.activeSessions.empty();
+        const int actCount = showAct ? std::min<int>(4, int(model.activeSessions.size())) : 0;
+        const int actCardTop = connectCardTop + 88 + suggestExtraH() + 14;
+        const int discIds[4] = {ConnDiscBtn0, ConnDiscBtn1, ConnDiscBtn2, ConnDiscBtn3};
+        for (int i = 0; i < 4; ++i) {
+            if (i < actCount) {
+                putScrollable(discIds[i], width - 36 - 84, actCardTop + 34 + i * 34 + 4, 84, 24);
+                set(discIds[i], L"Disconnect");
+                showIfChanged(discIds[i], true);
+                enableIfChanged(discIds[i], model.reachable);
+            } else {
+                putScrollable(discIds[i], 0, 0, 0, 0);
+                showIfChanged(discIds[i], false);
+                enableIfChanged(discIds[i], false);
+            }
+        }
+    }
+
     // In-window scrollable Settings page controls (all 8 settings, zero popups!)
     put(SettingsBackBtn, settingsOpen ? 16 : 0, settingsOpen ? 11 : 0, settingsOpen ? 76 : 0, settingsOpen ? 26 : 0);
 
@@ -335,12 +407,12 @@ void layout() {
     const int saveBtnW = 90;
     const int editBoxW = std::max(140, availW - saveBtnW - 10);
 
-    // Card 1 (y = 78, h = 148): Launch at login, Remote Unlock, Device Alias
+    // Card 1 (y = 78, h = 186): Launch at login, Remote Unlock, Display Name
     putScrollable(SetLoginToggle, width - 36 - 38, 96, 38, 22);
     putScrollable(SetUnlockToggle, width - 36 - 38, 142, 38, 22);
-    putScrollable(SetAliasSaveBtn, 36 + editBoxW + 10, 180, saveBtnW, 32);
+    putScrollable(SetAliasSaveBtn, 36 + editBoxW + 10, 220, saveBtnW, 32);
     if (settingsAliasEdit && IsWindow(settingsAliasEdit)) {
-        const int aeTop = px(180) - scrollY + px(4);
+        const int aeTop = px(220) - scrollY + px(4);
         const bool clipped = (aeTop < px(kHeaderH + 4)) || (aeTop + px(26) > px(height - kFooterH - 4));
         if (settingsOpen && !clipped) {
             SetWindowPos(settingsAliasEdit, nullptr, px(36 + 10), aeTop, px(editBoxW - 20), px(24),
@@ -350,14 +422,14 @@ void layout() {
         }
     }
 
-    // Card 2 (y = 264, h = 152): Password + mode pills + Trusted Favorites
-    putScrollable(SetPinSaveBtn, 36 + editBoxW + 10, 278, saveBtnW, 32);
-    putScrollable(SetPinKeepBtn, 36, 320, triW, 28);
-    putScrollable(SetPinCustomBtn, 36 + triW + 6, 320, triW, 28);
-    putScrollable(SetPinRotateBtn, 36 + (triW + 6) * 2, 320, triW, 28);
-    putScrollable(SetTrustedFavToggle, width - 36 - 38, 372, 38, 22);
+    // Card 2 (y = 302, h = 152): Password + mode pills + Trusted Favorites
+    putScrollable(SetPinSaveBtn, 36 + editBoxW + 10, 316, saveBtnW, 32);
+    putScrollable(SetPinKeepBtn, 36, 358, triW, 28);
+    putScrollable(SetPinCustomBtn, 36 + triW + 6, 358, triW, 28);
+    putScrollable(SetPinRotateBtn, 36 + (triW + 6) * 2, 358, triW, 28);
+    putScrollable(SetTrustedFavToggle, width - 36 - 38, 410, 38, 22);
     if (settingsPinEdit && IsWindow(settingsPinEdit)) {
-        const int peTop = px(278) - scrollY + px(4);
+        const int peTop = px(316) - scrollY + px(4);
         const bool clipped = (peTop < px(kHeaderH + 4)) || (peTop + px(26) > px(height - kFooterH - 4));
         if (settingsOpen && !clipped) {
             SetWindowPos(settingsPinEdit, nullptr, px(36 + 10), peTop, px(editBoxW - 20), px(24),
@@ -367,33 +439,47 @@ void layout() {
         }
     }
 
-    // Card 3 (y = 454, h = 186): Video Quality + Full Control + Clipboard Sync + Remote Audio
-    putScrollable(SetQualityAutoBtn, 36, 488, triW, 28);
-    putScrollable(SetQualityHdBtn, 36 + triW + 6, 488, triW, 28);
-    putScrollable(SetQualityEcoBtn, 36 + (triW + 6) * 2, 488, triW, 28);
-    putScrollable(SetAllowControlToggle, width - 36 - 38, 536, 38, 22);
-    putScrollable(SetClipboardToggle, width - 36 - 38, 574, 38, 22);
-    putScrollable(SetAudioToggle, width - 36 - 38, 612, 38, 22);
+    // Card 3 (y = 492, h = 186): Video Quality + Full Control + Clipboard Sync + Remote Audio
+    putScrollable(SetQualityAutoBtn, 36, 526, triW, 28);
+    putScrollable(SetQualityHdBtn, 36 + triW + 6, 526, triW, 28);
+    putScrollable(SetQualityEcoBtn, 36 + (triW + 6) * 2, 526, triW, 28);
+    putScrollable(SetAllowControlToggle, width - 36 - 38, 574, 38, 22);
+    putScrollable(SetClipboardToggle, width - 36 - 38, 612, 38, 22);
+    putScrollable(SetAudioToggle, width - 36 - 38, 650, 38, 22);
 
-    // Card 4 (y = 678, h = 104): Theme + Clear Recent Connections
-    putScrollable(SetThemeSysBtn, 36, 706, triW, 28);
-    putScrollable(SetThemeDarkBtn, 36 + triW + 6, 706, triW, 28);
-    putScrollable(SetThemeLightBtn, 36 + (triW + 6) * 2, 706, triW, 28);
-    putScrollable(SetClearRecentsBtn, 36, 744, width - 72, 28);
+    // Card 4 (y = 716, h = 104): Theme + Clear Recent Connections
+    putScrollable(SetThemeSysBtn, 36, 744, triW, 28);
+    putScrollable(SetThemeDarkBtn, 36 + triW + 6, 744, triW, 28);
+    putScrollable(SetThemeLightBtn, 36 + (triW + 6) * 2, 744, triW, 28);
+    putScrollable(SetClearRecentsBtn, 36, 782, width - 72, 28);
 
-    // Card 5 (y = 818, h = 88): Custom Rendezvous Server URL + Default button
+    // Card 5 (y = 856, h = 88): Custom Rendezvous Server URL + Default button
     const int defBtnW = 68;
     const int urlEditW = std::max(120, availW - saveBtnW - defBtnW - 16);
-    putScrollable(SetUrlDefaultBtn, 36 + urlEditW + 8, 860, defBtnW, 32);
-    putScrollable(SetUrlSaveBtn, 36 + urlEditW + 8 + defBtnW + 8, 860, saveBtnW, 32);
+    putScrollable(SetUrlDefaultBtn, 36 + urlEditW + 8, 898, defBtnW, 32);
+    putScrollable(SetUrlSaveBtn, 36 + urlEditW + 8 + defBtnW + 8, 898, saveBtnW, 32);
     if (settingsUrlEdit && IsWindow(settingsUrlEdit)) {
-        const int ueTop = px(860) - scrollY + px(4);
+        const int ueTop = px(898) - scrollY + px(4);
         const bool clipped = (ueTop < px(kHeaderH + 4)) || (ueTop + px(26) > px(height - kFooterH - 4));
         if (settingsOpen && !clipped) {
             SetWindowPos(settingsUrlEdit, nullptr, px(36 + 10), ueTop, px(urlEditW - 20), px(24),
                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         } else {
             ShowWindow(settingsUrlEdit, SW_HIDE);
+        }
+    }
+
+    // Card 6 (y = 974, h = 88): Recordings & Screenshots Folder + Browse + Save
+    putScrollable(SetRecBrowseBtn, 36 + urlEditW + 8, 1016, defBtnW, 32);
+    putScrollable(SetRecSaveBtn, 36 + urlEditW + 8 + defBtnW + 8, 1016, saveBtnW, 32);
+    if (settingsRecDirEdit && IsWindow(settingsRecDirEdit)) {
+        const int reTop = px(1016) - scrollY + px(4);
+        const bool clipped = (reTop < px(kHeaderH + 4)) || (reTop + px(26) > px(height - kFooterH - 4));
+        if (settingsOpen && !clipped) {
+            SetWindowPos(settingsRecDirEdit, nullptr, px(36 + 10), reTop, px(urlEditW - 20), px(24),
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            ShowWindow(settingsRecDirEdit, SW_HIDE);
         }
     }
 
@@ -414,6 +500,9 @@ void layout() {
     float stateTw = measureTextWidth(controls[StatusLabel].text, fmtSemiBold.Get()) / scaleF;
     int statePillW = std::clamp(int(std::ceil(stateTw)) + 34, 68, 128);
     put(StatusLabel, 20 + verW + 8, height - 35, statePillW, 24);
+    put(DisconnectBtn, 0, 0, 0, 0);
+    showIfChanged(DisconnectBtn, false);
+    enableIfChanged(DisconnectBtn, false);
     put(SettingsBtn, width - 20 - 30, height - 37, 30, 28);
     put(RemoteUnlock, 0, 0, 0, 0);
     put(Login, 0, 0, 0, 0);
@@ -715,13 +804,17 @@ void render(bool forceLayout) {
     const std::wstring nextState = !hasFetched         ? T(tv::i18n::Key::StatusStarting)
                                    : !online           ? T(tv::i18n::Key::StatusOffline)
                                    : !model.displays   ? T(tv::i18n::Key::StatusNoDisplay)
-                                   : model.connections ? tv::i18n::format(T(tv::i18n::Key::StatusConnectedFmt), L"{n}",
-                                                                          std::to_wstring(model.connections))
                                                        : T(tv::i18n::Key::StatusReady);
     if (controls[StatusLabel].text != nextState) {
         set(StatusLabel, nextState);
         needLayout = true;
         needHeaderRedraw = true;
+    }
+    static std::vector<panel::ActiveSessionInfo> prevActiveSessions;
+    if (prevActiveSessions != model.activeSessions) {
+        prevActiveSessions = model.activeSessions;
+        fitWindowHeight();
+        needLayout = true;
     }
 
     rebuildDisplayRows();
@@ -747,6 +840,8 @@ void render(bool forceLayout) {
     set(SetAliasSaveBtn, L"Save");
     set(SetUrlSaveBtn, L"Save");
     set(SetUrlDefaultBtn, L"Default");
+    set(SetRecBrowseBtn, L"Browse");
+    set(SetRecSaveBtn, L"Save");
     set(SetQualityAutoBtn, L"Auto");
     set(SetQualityHdBtn, L"60fps HD");
     set(SetQualityEcoBtn, L"30fps Eco");
@@ -757,7 +852,8 @@ void render(bool forceLayout) {
     for (int id : {SetQualityAutoBtn, SetQualityHdBtn, SetQualityEcoBtn,
                    SetAllowControlToggle, SetClipboardToggle, SetAudioToggle, SetTrustedFavToggle,
                    SetThemeSysBtn, SetThemeDarkBtn, SetThemeLightBtn,
-                   SetClearRecentsBtn, SetAliasSaveBtn, SetUrlSaveBtn, SetUrlDefaultBtn}) {
+                   SetClearRecentsBtn, SetAliasSaveBtn, SetUrlSaveBtn, SetUrlDefaultBtn,
+                   SetRecBrowseBtn, SetRecSaveBtn}) {
         showIfChanged(id, settingsOpen);
         enableIfChanged(id, settingsOpen);
     }

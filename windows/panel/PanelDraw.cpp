@@ -40,6 +40,15 @@ static void drawCopyIcon(float cx, float cy, COLORREF col) {
     theme.drawingTarget()->DrawRoundedRectangle(front, br.Get(), sw, st.Get());
 }
 
+static void drawHistoryIcon(float cx, float cy, float r, COLORREF col) {
+    auto br = makeBrush(col);
+    auto st = roundStroke();
+    float sw = std::max(1.2f, pxf(1.3f));
+    theme.drawingTarget()->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), br.Get(), sw);
+    theme.drawingTarget()->DrawLine(D2D1::Point2F(cx, cy - r * 0.55f), D2D1::Point2F(cx, cy), br.Get(), sw, st.Get());
+    theme.drawingTarget()->DrawLine(D2D1::Point2F(cx, cy), D2D1::Point2F(cx + r * 0.48f, cy + r * 0.25f), br.Get(), sw, st.Get());
+}
+
 static void drawStarIcon(float cx, float cy, float outerR, bool filled, COLORREF col) {
     if (!theme.d2dFactory) return;
     ComPtr<ID2D1PathGeometry> geom;
@@ -173,10 +182,10 @@ static void drawControl(int id) {
         rt->DrawLine(D2D1::Point2F(cx, cy + pxf(2.0f)), D2D1::Point2F(cx + pxf(3.4f), cy - pxf(1.6f)), br.Get(),
                         sw, st.Get());
     } else if (id == TsOpenConsole) {
-        COLORREF fill = pressed ? (darkMode ? RGB(48, 64, 92) : RGB(220, 232, 255))
-                        : hot   ? (darkMode ? RGB(44, 58, 82) : RGB(228, 238, 255))
+        COLORREF fill = pressed ? (darkMode ? RGB(15, 58, 56) : RGB(204, 240, 238))
+                        : hot   ? (darkMode ? RGB(14, 52, 50) : RGB(218, 244, 242))
                                 : tint;
-        COLORREF edge = hot ? accent : (darkMode ? RGB(64, 88, 128) : RGB(196, 218, 252));
+        COLORREF edge = hot ? accent : (darkMode ? RGB(20, 110, 105) : RGB(153, 218, 214));
         fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(9.0f), fill, edge, 1.0f, 1.0f);
         auto name = controls[TsOpenConsole].text;
         float tw = measureTextWidth(name, fmtSemiBold.Get());
@@ -286,7 +295,8 @@ static void drawControl(int id) {
         drawText(controls[id].text, selected ? fmtTabSemiBold.Get() : fmtTabMedium.Get(),
                  0.0f, 0.0f, float(bw), float(bh), selected ? accent : (hot ? ink : muted),
                  DWRITE_TEXT_ALIGNMENT_CENTER);
-    } else if (id == SetClearRecentsBtn) {
+    } else if (id == SetClearRecentsBtn || id == DisconnectBtn ||
+               id == ConnDiscBtn0 || id == ConnDiscBtn1 || id == ConnDiscBtn2 || id == ConnDiscBtn3) {
         COLORREF redFg = darkMode ? RGB(248, 113, 113) : RGB(220, 38, 38);
         COLORREF fill = pressed ? (darkMode ? RGB(68, 28, 34) : RGB(254, 226, 226))
                         : hot   ? (darkMode ? RGB(54, 24, 30) : RGB(254, 242, 242))
@@ -294,14 +304,80 @@ static void drawControl(int id) {
         fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, redFg, hot ? 0.75f : 0.45f, 1.0f);
         drawText(controls[id].text, fmtTabSemiBold.Get(), 0.0f, 0.0f, float(bw), float(bh), redFg,
                  DWRITE_TEXT_ALIGNMENT_CENTER);
-    } else if (id == SetUrlDefaultBtn) {
+    } else if (id == SuggestBtn0 || id == SuggestBtn1 || id == SuggestBtn2) {
+        size_t sIdx = size_t(id - SuggestBtn0);
+        if (sIdx < idSuggestions.size()) {
+            const auto &s = idSuggestions[sIdx];
+            const COLORREF greenDot = darkMode ? RGB(52, 211, 153) : RGB(16, 185, 129);
+            const COLORREF redDot = darkMode ? RGB(248, 113, 113) : RGB(239, 68, 68);
+            const COLORREF goldCol = darkMode ? RGB(251, 191, 36) : RGB(217, 119, 6);
+            auto it = recentOnlineState.find(s.key);
+            bool isOnline = (it != recentOnlineState.end() && it->second == 1);
+
+            if (hot || pressed) {
+                fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f),
+                              pressed ? tint : (darkMode ? RGB(15, 52, 50) : RGB(230, 246, 245)),
+                              accent, hot ? 0.65f : 0.45f, 1.0f);
+            }
+
+            // Online / Offline status dot with subtle halo
+            float dotR = pxf(3.6f);
+            float dotCx = pxf(14.0f);
+            float dotCy = float(bh) * 0.5f;
+            auto glowBr = makeBrush(isOnline ? greenDot : redDot, 0.22f);
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), dotR + pxf(2.4f), dotR + pxf(2.4f)), glowBr.Get());
+            auto dotBr = makeBrush(isOnline ? greenDot : redDot);
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), dotR, dotR), dotBr.Get());
+
+            // Bold formatted 9-digit Device ID
+            float curX = pxf(26.0f);
+            float idW = measureTextWidth(s.idFormatted, fmtTabSemiBold ? fmtTabSemiBold.Get() : fmtSemiBold.Get()) + pxf(4.0f);
+            drawText(s.idFormatted, fmtTabSemiBold ? fmtTabSemiBold.Get() : fmtSemiBold.Get(),
+                     curX, 0.0f, idW, float(bh), hot ? accent : ink);
+            curX += idW + pxf(6.0f);
+
+            // Right-side "Select" action pill
+            float pillW = pxf(68.0f);
+            float pillH = pxf(22.0f);
+            float pillX = float(bw) - pxf(8.0f) - pillW;
+            float pillY = (float(bh) - pillH) * 0.5f;
+            fillRoundRect(pillX, pillY, pillW, pillH, pxf(6.0f),
+                          hot ? accent : tint, accent, hot ? 1.0f : 0.35f, 1.0f);
+            drawText(hot ? L"Select \u21B5" : L"Select", fmtSmall.Get(),
+                     pillX, pillY, pillW, pillH, hot ? accentText : accent, DWRITE_TEXT_ALIGNMENT_CENTER);
+
+            // Mode badge pill ("WAN" / "LAN") just left of Select pill
+            float badgeW = pxf(34.0f);
+            float badgeH = pxf(16.0f);
+            float badgeX = pillX - pxf(8.0f) - badgeW;
+            float badgeY = (float(bh) - badgeH) * 0.5f;
+            bool isLan = (s.mode == L"LAN");
+            COLORREF badgeFg = isLan ? good : accent;
+            COLORREF badgeBg = isLan ? goodPill : tint;
+            fillRoundRect(badgeX, badgeY, badgeW, badgeH, pxf(4.0f), badgeBg, badgeFg, 0.30f, 1.0f);
+            drawText(s.mode, fmtBadge ? fmtBadge.Get() : fmtSmall.Get(),
+                     badgeX, badgeY, badgeW, badgeH, badgeFg, DWRITE_TEXT_ALIGNMENT_CENTER);
+
+            // Favorite star + saved PC name (or Online/Offline label) in the middle space
+            float midRight = badgeX - pxf(6.0f);
+            if (s.favorite && curX + pxf(14.0f) < midRight) {
+                drawStarIcon(curX + pxf(5.0f), float(bh) * 0.5f, pxf(4.6f), true, goldCol);
+                curX += pxf(14.0f);
+            }
+            if (curX + pxf(24.0f) < midRight) {
+                std::wstring meta = !s.name.empty() ? s.name : (isOnline ? L"Online" : L"Previously connected");
+                drawText(meta, fmtSmall.Get(), curX, 0.0f, midRight - curX, float(bh),
+                         !s.name.empty() ? muted : (isOnline ? greenDot : muted));
+            }
+        }
+    } else if (id == SetUrlDefaultBtn || id == SetRecBrowseBtn) {
         fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f),
                       pressed ? tint : hot ? btnHover : bg, line, 1.0f, 1.0f);
         drawText(controls[id].text, fmtTabSemiBold.Get(), 0.0f, 0.0f, float(bw), float(bh),
                  hot ? ink : muted, DWRITE_TEXT_ALIGNMENT_CENTER);
-    } else if (id == SetPinSaveBtn || id == SetAliasSaveBtn || id == SetUrlSaveBtn) {
-        COLORREF topC = pressed ? RGB(67, 56, 202) : hot ? RGB(109, 108, 246) : RGB(99, 102, 241);
-        COLORREF botC = pressed ? RGB(55, 48, 163) : hot ? RGB(92, 92, 232) : RGB(79, 70, 229);
+    } else if (id == SetPinSaveBtn || id == SetAliasSaveBtn || id == SetUrlSaveBtn || id == SetRecSaveBtn) {
+        COLORREF topC = pressed ? RGB(2, 112, 107) : hot ? RGB(6, 162, 154) : RGB(4, 146, 139);
+        COLORREF botC = pressed ? RGB(2, 96, 92) : hot ? RGB(3, 142, 136) : RGB(3, 130, 124);
         fillGradientButton(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), topC, botC, pressed ? 0.08f : 0.16f);
         drawText(controls[id].text, fmtTabSemiBold.Get(), 0.0f, 0.0f, float(bw), float(bh), accentText,
                  DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -361,16 +437,21 @@ static void drawControl(int id) {
         const COLORREF goldCol = darkMode ? RGB(251, 191, 36) : RGB(217, 119, 6);
         const COLORREF greenDot = darkMode ? RGB(52, 211, 153) : RGB(16, 185, 129);
         const COLORREF redDot = darkMode ? RGB(248, 113, 113) : RGB(239, 68, 68);
+        const ULONGLONG nowMs = GetTickCount64();
+        const bool isConn = !connectingCardKey.empty() && connectingCardKey == row.key && nowMs < connectingCardUntilMs;
 
-        // Each Recent Connection is its own sleek rounded Card
-        float borderAlpha = highContrast ? 1.0f : darkMode ? 0.78f : 1.0f;
-        COLORREF cardBg = pressed ? tint : hot ? rowHover : card;
-        COLORREF cardEdge = hot ? accent : line;
-        drawNineSliceShadow(cardShadowBmp.Get(), 0.0f, 0.0f, float(bw), float(bh),
-                            px(12), std::max(3, px(5)), pxf(1.5f));
-        fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(12.0f), cardBg, cardEdge, borderAlpha, 1.0f);
+        // Smooth hover scale-up animation (~+2.6dip expansion on all sides)
+        float hoverT = 0.0f;
+        if (auto it = cardHoverAnim.find(row.key); it != cardHoverAnim.end()) hoverT = it->second;
+        if (isConn && hoverT < 0.7f) hoverT = 0.7f;
+        const float expand = pxf(2.6f) * hoverT;
+        const float x0 = -expand;
+        const float y0 = -expand;
+        const float cw = float(bw) + expand * 2.0f;
+        const float ch = float(bh) + expand * 2.0f;
+        const float rad = pxf(12.0f);
 
-        // Online status dot: Green = active/online on other side, Red = offline/inactive
+        // Online status
         bool isOnline = false;
         if (isPeer) {
             isOnline = peers[row.peerIndex].available && !stalePeers;
@@ -378,91 +459,133 @@ static void drawControl(int id) {
             auto it = recentOnlineState.find(row.key);
             isOnline = (it != recentOnlineState.end() && it->second == 1);
         }
-        float dotR = pxf(3.6f);
-        float dotCx = float(bw) - pxf(isPeer ? 13.0f : 31.0f);
-        float dotCy = pxf(17.0f);
-        auto glowBr = makeBrush(isOnline ? greenDot : redDot, 0.22f);
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), dotR + pxf(2.4f), dotR + pxf(2.4f)), glowBr.Get());
-        auto dotBr = makeBrush(isOnline ? greenDot : redDot);
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), dotR, dotR), dotBr.Get());
 
-        // Subtle remove (×) icon in top-right corner of each recent card
-        if (!isPeer) {
-            float rx = float(bw) - pxf(15.0f);
-            float ry = pxf(15.0f);
-            float xr = pxf(3.4f);
-            auto xBr = makeBrush(muted, hot ? 0.85f : 0.45f);
-            auto xSt = roundStroke();
-            rt->DrawLine(D2D1::Point2F(rx - xr, ry - xr), D2D1::Point2F(rx + xr, ry + xr), xBr.Get(), std::max(1.2f, pxf(1.3f)), xSt.Get());
-            rt->DrawLine(D2D1::Point2F(rx + xr, ry - xr), D2D1::Point2F(rx - xr, ry + xr), xBr.Get(), std::max(1.2f, pxf(1.3f)), xSt.Get());
+        // Card shadow + clean elevated card surface (clicking anywhere on the card connects)
+        float borderAlpha = highContrast ? 1.0f : (hot || isConn) ? 0.95f : (darkMode ? 0.78f : 1.0f);
+        COLORREF cardBg = isConn ? (darkMode ? RGB(14, 42, 42) : RGB(242, 251, 250))
+                        : pressed ? tint
+                        : hot     ? (darkMode ? RGB(26, 36, 56) : RGB(250, 253, 253))
+                                  : card;
+        COLORREF cardEdge = (hot || isConn) ? accent : line;
+        drawNineSliceShadow(cardShadowBmp.Get(), x0, y0, cw, ch,
+                            px(12), std::max(3, px(hot || isConn ? 7 : 5)), pxf(hot || isConn ? 2.6f : 1.4f));
+        fillRoundRect(x0, y0, cw, ch, rad, cardBg, isConn ? cardBg : cardEdge, isConn ? 0.0f : borderAlpha,
+                      hot ? 1.35f : 1.0f);
+
+        // Animated sweeping teal border glow while connecting
+        if (isConn) {
+            const float phase = float((nowMs - connectingCardStartMs) % 1050ULL) / 1050.0f;
+            const float ang = phase * 6.2831853f;
+            const float pulse = 0.30f + 0.22f * (0.5f + 0.5f * std::sin(ang * 2.0f));
+            // Subtle pulsing outer halo
+            auto haloBr = makeBrush(accent, pulse);
+            rt->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(x0 - pxf(1.0f), y0 - pxf(1.0f), x0 + cw + pxf(1.0f), y0 + ch + pxf(1.0f)),
+                                  rad + pxf(1.0f), rad + pxf(1.0f)),
+                haloBr.Get(), pxf(2.6f));
+            // Rotating 3-stop gradient border traveling smoothly around the rounded perimeter
+            const float cx = x0 + cw * 0.5f;
+            const float cy = y0 + ch * 0.5f;
+            const float rr = std::max(cw, ch) * 0.58f;
+            const float dx = std::cos(ang) * rr;
+            const float dy = std::sin(ang) * rr;
+            D2D1_GRADIENT_STOP stops[3] = {
+                {0.0f, d2dColor(accent, 0.14f)},
+                {0.58f, d2dColor(accent, 0.92f)},
+                {1.0f, d2dColor(RGB(45, 212, 191), 1.0f)},
+            };
+            ComPtr<ID2D1GradientStopCollection> coll;
+            if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 3, &coll))) {
+                ComPtr<ID2D1LinearGradientBrush> grad;
+                auto props = D2D1::LinearGradientBrushProperties(
+                    D2D1::Point2F(cx - dx, cy - dy), D2D1::Point2F(cx + dx, cy + dy));
+                if (SUCCEEDED(rt->CreateLinearGradientBrush(props, coll.Get(), &grad))) {
+                    rt->DrawRoundedRectangle(
+                        D2D1::RoundedRect(D2D1::RectF(x0 + 0.75f, y0 + 0.75f, x0 + cw - 0.75f, y0 + ch - 0.75f), rad, rad),
+                        grad.Get(), pxf(2.2f));
+                }
+            }
         }
 
-        // Top row: Device ID / Name + Mode badge
-        std::wstring titleText = row.title;
-        float titleMaxW = std::max(pxf(56.0f), float(bw) - pxf(isPeer ? 30.0f : 44.0f));
-        drawText(titleText, fmtTabSemiBold ? fmtTabSemiBold.Get() : fmtPeer.Get(),
-                 pxf(10.0f), pxf(8.0f), titleMaxW, pxf(20.0f), ink);
+        // Row 1 (Top): [Live Dot + Mode Badge] on left, [★ Star] [⋮ Menu] on right
+        const float padX = pxf(11.0f) - expand * 0.25f;
+        const float topY = pxf(9.0f) - expand * 0.35f;
+        const float dotR = pxf(3.6f);
+        const float dotCx = padX + dotR + pxf(1.0f);
+        const float dotCy = topY + pxf(8.5f);
+        const COLORREF dotCol = isConn ? accent : (isOnline ? greenDot : redDot);
+        auto glowBr = makeBrush(dotCol, isConn ? 0.34f : 0.20f);
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), dotR + pxf(2.5f), dotR + pxf(2.5f)), glowBr.Get());
+        auto dotBr = makeBrush(dotCol);
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, dotCy), dotR, dotR), dotBr.Get());
 
         bool isLan = (row.mode == L"LAN");
         COLORREF badgeFg = isLan ? good : (isPeer ? good : accent);
         COLORREF badgeBg = isLan ? goodPill : tint;
         std::wstring badgeLabel = isPeer ? (isOnline ? L"ONLINE" : L"OFFLINE") : row.mode;
         float badgeW = isPeer ? pxf(46.0f) : pxf(34.0f);
-        float badgeH = pxf(15.0f);
-        fillRoundRect(pxf(10.0f), pxf(30.0f), badgeW, badgeH, pxf(4.0f), badgeBg, badgeFg, 0.35f, 1.0f);
-        drawText(badgeLabel, fmtBadge ? fmtBadge.Get() : fmtSmall.Get(), pxf(10.0f), pxf(29.5f),
-                 badgeW, badgeH + pxf(0.5f), badgeFg, DWRITE_TEXT_ALIGNMENT_CENTER);
+        float badgeH = pxf(16.0f);
+        float badgeX = dotCx + dotR + pxf(6.5f);
+        float badgeY = topY + pxf(0.5f);
+        fillRoundRect(badgeX, badgeY, badgeW, badgeH, pxf(5.0f), badgeBg, badgeFg, 0.28f, 1.0f);
+        drawText(badgeLabel, fmtBadge ? fmtBadge.Get() : fmtSmall.Get(), badgeX, badgeY,
+                 badgeW, badgeH, badgeFg, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-        std::wstring subText = isOnline ? L"Online" : L"Offline";
-        drawText(subText, fmtSmall.Get(), pxf(10.0f) + badgeW + pxf(6.0f), pxf(28.5f),
-                 std::max(pxf(30.0f), float(bw) - (pxf(20.0f) + badgeW)), pxf(18.0f),
-                 isOnline ? greenDot : redDot);
-
-        // Bottom row: [Connect] [Star] [⋮ Menu]
+        // Top-right minimal icon actions: [★] [⋮]
         float menuW = pxf(20.0f);
-        float menuH = pxf(25.0f);
-        float menuX = float(bw) - pxf(8.0f) - menuW;
-        float menuY = float(bh) - pxf(10.0f) - menuH;
-        fillRoundRect(menuX, menuY, menuW, menuH, pxf(7.0f), bg, line, 0.75f, 1.0f);
+        float menuH = pxf(22.0f);
+        float menuX = float(bw) - pxf(6.0f) - menuW + expand * 0.25f;
+        float menuY = pxf(7.0f) - expand * 0.35f;
+        if (hot) {
+            fillRoundRect(menuX, menuY, menuW, menuH, pxf(6.0f), bg, line, 0.55f, 1.0f);
+        }
         {
-            auto dotMenuBr = makeBrush(hot ? ink : muted);
+            auto dotMenuBr = makeBrush(hot ? ink : muted, hot ? 0.90f : 0.65f);
             float mcx = menuX + menuW * 0.5f;
             float mcy = menuY + menuH * 0.5f;
-            float dr = std::max(1.1f, pxf(1.45f));
-            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(mcx, mcy - pxf(4.6f)), dr, dr), dotMenuBr.Get());
+            float dr = std::max(1.05f, pxf(1.35f));
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(mcx, mcy - pxf(4.2f)), dr, dr), dotMenuBr.Get());
             rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(mcx, mcy), dr, dr), dotMenuBr.Get());
-            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(mcx, mcy + pxf(4.6f)), dr, dr), dotMenuBr.Get());
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(mcx, mcy + pxf(4.2f)), dr, dr), dotMenuBr.Get());
         }
 
-        float starW = pxf(24.0f);
-        float starH = pxf(25.0f);
-        float starX = menuX - pxf(3.0f) - starW;
+        float starW = pxf(22.0f);
+        float starH = pxf(22.0f);
+        float starX = menuX - pxf(2.0f) - starW;
         float starY = menuY;
-        COLORREF starBg = row.favorite ? (darkMode ? RGB(56, 44, 18) : RGB(254, 243, 199)) : bg;
-        COLORREF starEdge = row.favorite ? goldCol : line;
-        fillRoundRect(starX, starY, starW, starH, pxf(7.0f), starBg, starEdge, row.favorite ? 0.85f : 0.8f, 1.0f);
-        drawStarIcon(starX + starW * 0.5f, starY + starH * 0.5f, pxf(5.6f), row.favorite,
-                     row.favorite ? goldCol : muted);
-
-        float btnX = pxf(10.0f);
-        float btnY = starY;
-        float btnW = std::max(pxf(56.0f), starX - pxf(6.0f) - btnX);
-        float btnH = pxf(25.0f);
-        std::wstring btnText = L"Connect";
-        if (isPeer) {
-            const auto &peer = peers[row.peerIndex];
-            if (!peer.available) btnText = peer.canWake ? peerActionLabel(peer) : L"Offline";
-            else btnText = peerActionLabel(peer);
+        if (row.favorite || hot) {
+            COLORREF starBg = row.favorite ? (darkMode ? RGB(56, 44, 18) : RGB(254, 243, 199)) : bg;
+            COLORREF starEdge = row.favorite ? goldCol : line;
+            fillRoundRect(starX, starY, starW, starH, pxf(6.0f), starBg, starEdge, row.favorite ? 0.75f : 0.55f, 1.0f);
         }
-        auto *btnFmt = fmtTabSemiBold ? fmtTabSemiBold.Get() : fmtSemiBold.Get();
-        if (isPeer && !peers[row.peerIndex].available && !peers[row.peerIndex].canWake) {
-            fillRoundRect(btnX, btnY, btnW, btnH, pxf(7.0f), segTrack, line, 0.6f, 1.0f);
-            drawText(btnText, btnFmt, btnX, btnY, btnW, btnH, muted, DWRITE_TEXT_ALIGNMENT_CENTER);
+        drawStarIcon(starX + starW * 0.5f, starY + starH * 0.5f, pxf(5.2f), row.favorite,
+                     row.favorite ? goldCol : (hot ? ink : muted));
+
+        // Row 2 (Middle Focal Point): Bold PC Name or Formatted Device ID
+        float midY = pxf(32.0f);
+        float contentW = std::max(pxf(64.0f), float(bw) - pxf(22.0f) + expand * 0.5f);
+        drawText(row.title, fmtHost ? fmtHost.Get() : fmtPeer.Get(),
+                 padX, midY, contentW, pxf(21.0f), (hot || isConn) ? accent : ink);
+
+        // Row 3 (Bottom Metadata): Connecting status / ID subtitle / Online-Offline + hover arrow
+        float botRowY = pxf(53.0f) + expand * 0.2f;
+        std::wstring subText;
+        COLORREF subCol = muted;
+        if (isConn) {
+            subText = L"Connecting\u2026";
+            subCol = accent;
+        } else if (!row.subtitle.empty() && row.subtitle != row.title && row.subtitle != row.mode) {
+            subText = row.subtitle;
+            subCol = muted;
         } else {
-            COLORREF topC = pressed ? RGB(67, 56, 202) : hot ? RGB(109, 108, 246) : RGB(99, 102, 241);
-            COLORREF botC = pressed ? RGB(55, 48, 163) : hot ? RGB(92, 92, 232) : RGB(79, 70, 229);
-            fillGradientButton(btnX, btnY, btnW, btnH, pxf(7.0f), topC, botC, pressed ? 0.08f : 0.16f);
-            drawText(btnText, btnFmt, btnX, btnY, btnW, btnH, accentText, DWRITE_TEXT_ALIGNMENT_CENTER);
+            subText = isOnline ? L"Online" : L"Offline";
+            subCol = isOnline ? greenDot : muted;
+        }
+        float arrowReserve = (hot && !isConn) ? pxf(16.0f) : 0.0f;
+        drawText(subText, isConn ? fmtTabSemiBold.Get() : fmtSmall.Get(),
+                 padX, botRowY, std::max(pxf(40.0f), contentW - arrowReserve), pxf(17.0f), subCol);
+        if (hot && !isConn) {
+            drawArrowUpRight(float(bw) - pxf(14.0f) + expand * 0.25f, botRowY + pxf(8.5f), accent);
         }
     } else {
         bool primary = (id == Copy || id == DirCopyBtn);
@@ -606,8 +729,8 @@ static void drawControl(int id) {
             drawText(controls[id].text, wanPinCopied ? fmtSmall.Get() : tf, 0.0f, 0.0f, float(bw), float(bh), fg,
                      DWRITE_TEXT_ALIGNMENT_CENTER);
         } else if (id == WanConnectBtn) {
-            COLORREF topC = pressed ? RGB(67, 56, 202) : hot ? RGB(109, 108, 246) : RGB(99, 102, 241);
-            COLORREF botC = pressed ? RGB(55, 48, 163) : hot ? RGB(92, 92, 232) : RGB(79, 70, 229);
+            COLORREF topC = pressed ? RGB(2, 112, 107) : hot ? RGB(6, 162, 154) : RGB(4, 146, 139);
+            COLORREF botC = pressed ? RGB(2, 96, 92) : hot ? RGB(3, 142, 136) : RGB(3, 130, 124);
             fillGradientButton(0.0f, 0.0f, float(bw), float(bh), pxf(9.0f), topC, botC, pressed ? 0.08f : 0.16f);
             drawText(controls[id].text, fmtSemiBold.Get(), 0.0f, 0.0f, float(bw), float(bh), accentText,
                      DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -620,13 +743,13 @@ static void drawControl(int id) {
                 drawNineSliceShadow(copied ? greenGlowBmp.Get() : btnGlowBmp.Get(), 0.0f, 0.0f, float(bw), float(bh),
                                     px(9), std::max(3, px(5)), pxf(1.5f));
                 COLORREF topC = copied   ? RGB(36, 162, 76)
-                              : pressed  ? RGB(67, 56, 202)
-                              : hot      ? RGB(109, 108, 246)
-                                         : RGB(99, 102, 241);
+                              : pressed  ? RGB(2, 112, 107)
+                              : hot      ? RGB(6, 162, 154)
+                                         : RGB(4, 146, 139);
                 COLORREF botC = copied   ? RGB(54, 188, 96)
-                              : pressed  ? RGB(55, 48, 163)
-                              : hot      ? RGB(92, 92, 232)
-                                         : RGB(79, 70, 229);
+                              : pressed  ? RGB(2, 96, 92)
+                              : hot      ? RGB(3, 142, 136)
+                                         : RGB(3, 130, 124);
                 fillGradientButton(0.0f, 0.0f, float(bw), float(bh), pxf(9.0f), topC, botC, pressed ? 0.08f : 0.16f);
             } else {
                 COLORREF fill = !enabled ? bg : pressed ? tint : hot ? btnHover : card;
@@ -697,62 +820,75 @@ void paint() {
             const float saveBtnW = 90.0f;
             const float editBoxW = std::max(140.0f, availW - saveBtnW - 10.0f);
 
-            // Card 1: Startup & Access (y = 78, h = 148)
+            // Card 1: Startup & Access (y = 78, h = 186)
             drawText(L"Startup & Access", fmtMedium.Get(), pxf(22.0f), pxf(54.0f), pxf(cw), pxf(20.0f), muted);
-            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(78.0f), pxf(cw), pxf(148.0f),
+            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(78.0f), pxf(cw), pxf(186.0f),
                                 px(14), std::max(4, px(7)), pxf(2.0f));
-            fillRoundRect(pxf(20.0f), pxf(78.0f), pxf(cw), pxf(148.0f), pxf(14.0f), card, line, borderAlpha);
+            fillRoundRect(pxf(20.0f), pxf(78.0f), pxf(cw), pxf(186.0f), pxf(14.0f), card, line, borderAlpha);
             drawText(L"Launch at login", fmtHost.Get(), pxf(36.0f), pxf(86.0f), pxf(300.0f), pxf(20.0f), ink);
             drawText(L"Start AnyMoon automatically with Windows", fmtSmall.Get(), pxf(36.0f), pxf(106.0f), pxf(340.0f), pxf(18.0f), muted);
             rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(129.0f)), D2D1::Point2F(pxf(float(width - 36)), pxf(129.0f)), divBr.Get(), 1.0f);
             drawText(L"Remote Unlock", fmtHost.Get(), pxf(36.0f), pxf(133.0f), pxf(220.0f), pxf(20.0f), ink);
             drawText(L"Lock screen & UAC access", fmtSmall.Get(), pxf(36.0f), pxf(152.0f), pxf(240.0f), pxf(16.0f), muted);
-            fillRoundRect(pxf(36.0f), pxf(180.0f), pxf(editBoxW), pxf(32.0f), pxf(8.0f), bg, line, 1.0f, 1.0f);
+            rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(175.0f)), D2D1::Point2F(pxf(float(width - 36)), pxf(175.0f)), divBr.Get(), 1.0f);
+            drawText(L"Display Name", fmtHost.Get(), pxf(36.0f), pxf(181.0f), pxf(300.0f), pxf(18.0f), ink);
+            drawText(L"Shown to remote PCs when you connect (default: Windows username)", fmtSmall.Get(), pxf(36.0f), pxf(199.0f), pxf(float(width - 72)), pxf(16.0f), muted);
+            fillRoundRect(pxf(36.0f), pxf(220.0f), pxf(editBoxW), pxf(32.0f), pxf(8.0f), bg, line, 1.0f, 1.0f);
 
-            // Card 2: Security & Password (y = 264, h = 152)
-            drawText(L"Security & Password", fmtMedium.Get(), pxf(22.0f), pxf(240.0f), pxf(cw), pxf(20.0f), muted);
-            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(264.0f), pxf(cw), pxf(152.0f),
+            // Card 2: Security & Password (y = 302, h = 152)
+            drawText(L"Security & Password", fmtMedium.Get(), pxf(22.0f), pxf(278.0f), pxf(cw), pxf(20.0f), muted);
+            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(302.0f), pxf(cw), pxf(152.0f),
                                 px(14), std::max(4, px(7)), pxf(2.0f));
-            fillRoundRect(pxf(20.0f), pxf(264.0f), pxf(cw), pxf(152.0f), pxf(14.0f), card, line, borderAlpha);
-            fillRoundRect(pxf(36.0f), pxf(278.0f), pxf(editBoxW), pxf(32.0f), pxf(8.0f), bg, line, 1.0f, 1.0f);
-            rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(359.0f)), D2D1::Point2F(pxf(float(width - 36)), pxf(359.0f)), divBr.Get(), 1.0f);
-            drawText(L"Trusted Favorites", fmtHost.Get(), pxf(36.0f), pxf(366.0f), pxf(300.0f), pxf(20.0f), ink);
-            drawText(L"Allow starred devices without Accept popup", fmtSmall.Get(), pxf(36.0f), pxf(386.0f), pxf(340.0f), pxf(18.0f), muted);
+            fillRoundRect(pxf(20.0f), pxf(302.0f), pxf(cw), pxf(152.0f), pxf(14.0f), card, line, borderAlpha);
+            fillRoundRect(pxf(36.0f), pxf(316.0f), pxf(editBoxW), pxf(32.0f), pxf(8.0f), bg, line, 1.0f, 1.0f);
+            rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(397.0f)), D2D1::Point2F(pxf(float(width - 36)), pxf(397.0f)), divBr.Get(), 1.0f);
+            drawText(L"Trusted Favorites", fmtHost.Get(), pxf(36.0f), pxf(404.0f), pxf(300.0f), pxf(20.0f), ink);
+            drawText(L"Allow starred devices without Accept popup", fmtSmall.Get(), pxf(36.0f), pxf(424.0f), pxf(340.0f), pxf(18.0f), muted);
 
-            // Card 3: Performance & Controls (y = 454, h = 186)
-            drawText(L"Performance & Controls", fmtMedium.Get(), pxf(22.0f), pxf(430.0f), pxf(cw), pxf(20.0f), muted);
-            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(454.0f), pxf(cw), pxf(186.0f),
+            // Card 3: Performance & Controls (y = 492, h = 186)
+            drawText(L"Performance & Controls", fmtMedium.Get(), pxf(22.0f), pxf(468.0f), pxf(cw), pxf(20.0f), muted);
+            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(492.0f), pxf(cw), pxf(186.0f),
                                 px(14), std::max(4, px(7)), pxf(2.0f));
-            fillRoundRect(pxf(20.0f), pxf(454.0f), pxf(cw), pxf(186.0f), pxf(14.0f), card, line, borderAlpha);
-            drawText(L"Default Video Quality", fmtHost.Get(), pxf(36.0f), pxf(464.0f), pxf(300.0f), pxf(20.0f), ink);
-            rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(526.0f)), D2D1::Point2F(pxf(float(width - 36)), pxf(526.0f)), divBr.Get(), 1.0f);
-            drawText(L"Full Control (Mouse & Keyboard)", fmtRegular.Get(), pxf(36.0f), pxf(536.0f), pxf(320.0f), pxf(22.0f), ink);
-            drawText(L"Clipboard Sync", fmtRegular.Get(), pxf(36.0f), pxf(574.0f), pxf(320.0f), pxf(22.0f), ink);
-            drawText(L"Remote Audio", fmtRegular.Get(), pxf(36.0f), pxf(612.0f), pxf(320.0f), pxf(22.0f), ink);
+            fillRoundRect(pxf(20.0f), pxf(492.0f), pxf(cw), pxf(186.0f), pxf(14.0f), card, line, borderAlpha);
+            drawText(L"Default Video Quality", fmtHost.Get(), pxf(36.0f), pxf(502.0f), pxf(300.0f), pxf(20.0f), ink);
+            rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(564.0f)), D2D1::Point2F(pxf(float(width - 36)), pxf(564.0f)), divBr.Get(), 1.0f);
+            drawText(L"Full Control (Mouse & Keyboard)", fmtRegular.Get(), pxf(36.0f), pxf(574.0f), pxf(320.0f), pxf(22.0f), ink);
+            drawText(L"Clipboard Sync", fmtRegular.Get(), pxf(36.0f), pxf(612.0f), pxf(320.0f), pxf(22.0f), ink);
+            drawText(L"Remote Audio", fmtRegular.Get(), pxf(36.0f), pxf(650.0f), pxf(320.0f), pxf(22.0f), ink);
 
-            // Card 4: Appearance & Data (y = 678, h = 104)
-            drawText(L"Appearance & Data", fmtMedium.Get(), pxf(22.0f), pxf(654.0f), pxf(cw), pxf(20.0f), muted);
-            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(678.0f), pxf(cw), pxf(104.0f),
+            // Card 4: Appearance & Data (y = 716, h = 104)
+            drawText(L"Appearance & Data", fmtMedium.Get(), pxf(22.0f), pxf(692.0f), pxf(cw), pxf(20.0f), muted);
+            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(716.0f), pxf(cw), pxf(104.0f),
                                 px(14), std::max(4, px(7)), pxf(2.0f));
-            fillRoundRect(pxf(20.0f), pxf(678.0f), pxf(cw), pxf(104.0f), pxf(14.0f), card, line, borderAlpha);
-            drawText(L"Theme", fmtHost.Get(), pxf(36.0f), pxf(684.0f), pxf(300.0f), pxf(20.0f), ink);
+            fillRoundRect(pxf(20.0f), pxf(716.0f), pxf(cw), pxf(104.0f), pxf(14.0f), card, line, borderAlpha);
+            drawText(L"Theme", fmtHost.Get(), pxf(36.0f), pxf(722.0f), pxf(300.0f), pxf(20.0f), ink);
 
-            // Card 5: Self-Hosted Server (y = 818, h = 88)
+            // Card 5: Self-Hosted Server (y = 856, h = 88)
             const float urlEditW = std::max(120.0f, float(width - 72) - 90.0f - 68.0f - 16.0f);
-            drawText(L"Self-Hosted Server", fmtMedium.Get(), pxf(22.0f), pxf(794.0f), pxf(cw), pxf(20.0f), muted);
-            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(818.0f), pxf(cw), pxf(88.0f),
+            drawText(L"Self-Hosted Server", fmtMedium.Get(), pxf(22.0f), pxf(832.0f), pxf(cw), pxf(20.0f), muted);
+            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(856.0f), pxf(cw), pxf(88.0f),
                                 px(14), std::max(4, px(7)), pxf(2.0f));
-            fillRoundRect(pxf(20.0f), pxf(818.0f), pxf(cw), pxf(88.0f), pxf(14.0f), card, line, borderAlpha);
-            drawText(L"Server URL (WSS)", fmtHost.Get(), pxf(36.0f), pxf(826.0f), pxf(300.0f), pxf(18.0f), ink);
-            drawText(L"Using built-in default unless you enter your own server", fmtSmall.Get(), pxf(36.0f), pxf(843.0f), pxf(340.0f), pxf(14.0f), muted);
-            fillRoundRect(pxf(36.0f), pxf(860.0f), pxf(urlEditW), pxf(32.0f), pxf(8.0f), bg, line, 1.0f, 1.0f);
+            fillRoundRect(pxf(20.0f), pxf(856.0f), pxf(cw), pxf(88.0f), pxf(14.0f), card, line, borderAlpha);
+            drawText(L"Server URL (WSS)", fmtHost.Get(), pxf(36.0f), pxf(864.0f), pxf(300.0f), pxf(18.0f), ink);
+            drawText(L"Using built-in default unless you enter your own server", fmtSmall.Get(), pxf(36.0f), pxf(881.0f), pxf(340.0f), pxf(14.0f), muted);
+            fillRoundRect(pxf(36.0f), pxf(898.0f), pxf(urlEditW), pxf(32.0f), pxf(8.0f), bg, line, 1.0f, 1.0f);
+
+            // Card 6: Recordings & Screenshots (y = 974, h = 88)
+            drawText(L"Recordings & Screenshots", fmtMedium.Get(), pxf(22.0f), pxf(950.0f), pxf(cw), pxf(20.0f), muted);
+            drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(974.0f), pxf(cw), pxf(88.0f),
+                                px(14), std::max(4, px(7)), pxf(2.0f));
+            fillRoundRect(pxf(20.0f), pxf(974.0f), pxf(cw), pxf(88.0f), pxf(14.0f), card, line, borderAlpha);
+            drawText(L"Save Folder", fmtHost.Get(), pxf(36.0f), pxf(982.0f), pxf(300.0f), pxf(18.0f), ink);
+            drawText(L"Default: Documents\\AnyMoon Recorder", fmtSmall.Get(), pxf(36.0f), pxf(999.0f), pxf(340.0f), pxf(14.0f), muted);
+            fillRoundRect(pxf(36.0f), pxf(1016.0f), pxf(urlEditW), pxf(32.0f), pxf(8.0f), bg, line, 1.0f, 1.0f);
 
             rt->SetTransform(D2D1::Matrix3x2F::Identity());
             for (int id : {SetLoginToggle, SetUnlockToggle, SetAliasSaveBtn,
                            SetPinKeepBtn, SetPinCustomBtn, SetPinRotateBtn, SetPinSaveBtn, SetTrustedFavToggle,
                            SetQualityAutoBtn, SetQualityHdBtn, SetQualityEcoBtn,
                            SetAllowControlToggle, SetClipboardToggle, SetAudioToggle,
-                           SetThemeSysBtn, SetThemeDarkBtn, SetThemeLightBtn, SetClearRecentsBtn, SetUrlDefaultBtn, SetUrlSaveBtn})
+                           SetThemeSysBtn, SetThemeDarkBtn, SetThemeLightBtn, SetClearRecentsBtn,
+                           SetUrlDefaultBtn, SetUrlSaveBtn, SetRecBrowseBtn, SetRecSaveBtn})
                 drawControl(id);
 
             // Thin vertical overlay scrollbar for Settings page (reset transform from last drawControl!)
@@ -804,7 +940,7 @@ void paint() {
 
             // Separate Card 2 underneath Your Device ID: Connect to Remote PC
             const float connectCardTopF = cardTopF + cardH + 14.0f;
-            const float connectCardH = 88.0f;
+            const float connectCardH = 88.0f + float(suggestExtraH());
             drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(connectCardTopF), pxf(float(width - 40)),
                                 pxf(connectCardH), px(14), std::max(4, px(7)), pxf(2.0f));
             fillRoundRect(pxf(20.0f), pxf(connectCardTopF), pxf(float(width - 40)), pxf(connectCardH), pxf(14.0f),
@@ -813,7 +949,60 @@ void paint() {
             const float connectBtnW = 104.0f;
             const float editW = std::max(140.0f, float(width - 72) - connectBtnW - 10.0f);
             fillRoundRect(pxf(36.0f), pxf(connectCardTopF + 40.0f), pxf(editW), pxf(34.0f), pxf(9.0f),
-                          bg, line, 1.0f, 1.0f);
+                          bg, !idSuggestions.empty() ? accent : line, 1.0f, 1.0f);
+
+            // Elevated dropdown container for previously connected ID suggestions
+            if (!idSuggestions.empty()) {
+                const int sc = std::min<int>(3, int(idSuggestions.size()));
+                const float dropTopF = connectCardTopF + 82.0f;
+                const float dropH = 24.0f + float(sc) * 38.0f + 4.0f;
+                fillRoundRect(pxf(36.0f), pxf(dropTopF), pxf(float(width - 72)), pxf(dropH), pxf(10.0f),
+                              bg, accent, darkMode ? 0.55f : 0.45f, 1.0f);
+                // Subtle tinted header strip inside the dropdown
+                fillRoundRect(pxf(37.0f), pxf(dropTopF + 1.0f), pxf(float(width - 74)), pxf(22.0f), pxf(8.0f),
+                              tint, tint, 0.0f, 0.0f);
+                drawHistoryIcon(pxf(49.0f), pxf(dropTopF + 12.0f), pxf(5.0f), accent);
+                drawText(L"Recent PCs — click to fill ID", fmtSmall.Get(),
+                         pxf(59.0f), pxf(dropTopF + 1.5f), pxf(float(width - 170)), pxf(21.0f), accent);
+                std::wstring cntLbl = std::to_wstring(sc) + (sc == 1 ? L" match" : L" matches");
+                drawText(cntLbl, fmtSmall.Get(),
+                         pxf(float(width - 110)), pxf(dropTopF + 2.0f), pxf(66.0f), pxf(20.0f),
+                         muted, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                auto dbr = makeBrush(dividerLine);
+                rt->DrawLine(D2D1::Point2F(pxf(40.0f), pxf(dropTopF + 24.0f)),
+                             D2D1::Point2F(pxf(float(width - 40)), pxf(dropTopF + 24.0f)), dbr.Get(), 1.0f);
+                for (int i = 1; i < sc; ++i) {
+                    float ly = dropTopF + 25.0f + float(i) * 38.0f;
+                    rt->DrawLine(D2D1::Point2F(pxf(46.0f), pxf(ly)),
+                                 D2D1::Point2F(pxf(float(width - 46)), pxf(ly)), dbr.Get(), 1.0f);
+                }
+            }
+
+            // Active Connections card (shows EVERY connected user with individual Disconnect button!)
+            if (!model.activeSessions.empty()) {
+                const int actCount = std::min<int>(4, int(model.activeSessions.size()));
+                const float actTopF = connectCardTopF + connectCardH + 14.0f;
+                const float actH = 34.0f + float(actCount) * 34.0f + 6.0f;
+                drawNineSliceShadow(cardShadowBmp.Get(), pxf(20.0f), pxf(actTopF), pxf(float(width - 40)),
+                                    pxf(actH), px(14), std::max(4, px(7)), pxf(2.0f));
+                fillRoundRect(pxf(20.0f), pxf(actTopF), pxf(float(width - 40)), pxf(actH), pxf(14.0f),
+                              card, good, darkMode ? 0.55f : 0.70f, 1.2f);
+                std::wstring hdr = L"Active Connections (" + std::to_wstring(model.activeSessions.size()) + L")";
+                drawText(hdr, fmtTabSemiBold.Get(), pxf(36.0f), pxf(actTopF + 10.0f), pxf(260.0f), pxf(18.0f), good);
+                for (int i = 0; i < actCount; ++i) {
+                    const float ry = actTopF + 34.0f + float(i) * 34.0f;
+                    if (i > 0) {
+                        auto dbr = makeBrush(dividerLine);
+                        rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(ry)),
+                                     D2D1::Point2F(pxf(float(width - 36)), pxf(ry)), dbr.Get(), 1.0f);
+                    }
+                    auto dotBr = makeBrush(good);
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pxf(42.0f), pxf(ry + 16.0f)), pxf(4.0f), pxf(4.0f)), dotBr.Get());
+                    const std::wstring& who = model.activeSessions[size_t(i)].caller;
+                    drawText(who.empty() ? L"Remote User" : who, fmtHost.Get(),
+                             pxf(54.0f), pxf(ry + 6.0f), pxf(float(width - 186)), pxf(20.0f), ink);
+                }
+            }
         }
 
         // Recent Connections empty-state container (only when empty; otherwise each item is its own card!)
@@ -836,33 +1025,57 @@ void paint() {
         rt->PopAxisAlignedClip();
         drawControl(WanConnectLabel);
         drawControl(WanConnectBtn);
+        for (int id : {SuggestBtn0, SuggestBtn1, SuggestBtn2,
+                       ConnDiscBtn0, ConnDiscBtn1, ConnDiscBtn2, ConnDiscBtn3})
+            drawControl(id);
         drawControl(PeersTitle);
         drawControl(SearchToggleBtn);
         drawControl(FavFilterBtn);
         drawControl(EmptyLabel);
         {
-            // Clip horizontal Recent Connections carousel cleanly to card area (x = 18..width-18)
+            // Clip vertical Recent Connections grid cleanly to its responsive viewport (with room for hover scale-up)
             rt->SetTransform(D2D1::Matrix3x2F::Identity());
-            const float rowTopPx = pxf(float(deviceTop())) - float(scrollY) - pxf(4.0f);
-            const float rowBotPx = rowTopPx + pxf(float(devicesCardHeight())) + pxf(14.0f);
-            rt->PushAxisAlignedClip(D2D1::RectF(pxf(18.0f), rowTopPx, pxf(float(width - 18)), rowBotPx),
+            const float vpTopPx = pxf(float(deviceTop())) - float(scrollY) - pxf(6.0f);
+            const float vpBotPx = std::min(
+                botY - pxf(1.0f),
+                pxf(float(deviceTop() + devicesCardHeight())) - float(scrollY) + pxf(8.0f));
+            rt->PushAxisAlignedClip(D2D1::RectF(pxf(10.0f), vpTopPx, pxf(float(width - 10)), vpBotPx),
                                     D2D1_ANTIALIAS_MODE_ALIASED);
-            for (int id = FirstPeer; id < int(controls.size()); ++id) drawControl(id);
+            const ULONGLONG nowDraw = GetTickCount64();
+            std::vector<int> topCards;
+            for (int id = FirstPeer; id < int(controls.size()); ++id) {
+                const RECT &cr = controls[id].rect;
+                if (float(cr.bottom) < vpTopPx - pxf(8.0f) || float(cr.top) > vpBotPx + pxf(8.0f)) continue;
+                size_t ridx = size_t(id - FirstPeer);
+                bool elevated = (id == hovered);
+                if (!elevated && ridx < displayRows.size()) {
+                    const auto &rk = displayRows[ridx].key;
+                    if (!connectingCardKey.empty() && connectingCardKey == rk && nowDraw < connectingCardUntilMs) {
+                        elevated = true;
+                    } else if (auto it = cardHoverAnim.find(rk); it != cardHoverAnim.end() && it->second > 0.02f) {
+                        elevated = true;
+                    }
+                }
+                if (elevated) topCards.push_back(id);
+                else drawControl(id);
+            }
+            // Draw hovered / connecting cards last so their scaled-up borders & shadows stay on top
+            for (int id : topCards) drawControl(id);
             rt->PopAxisAlignedClip();
 
-            // Thin horizontal overlay pill scrollbar under the cards when > 3 cards
-            int maxRx = maxRecentsScrollX();
-            if (maxRx > 0) {
-                float trackL = pxf(24.0f);
-                float trackW = pxf(float(width - 48));
-                float totalW = trackW + float(maxRx);
-                float thumbW = std::max(pxf(36.0f), trackW * (trackW / totalW));
-                float thumbL = trackL + (float(recentsScrollX) / float(maxRx)) * (trackW - thumbW);
-                float barY = pxf(float(deviceTop() + devicesCardHeight() + 6)) - float(scrollY);
-                float barH = pxf(4.0f);
-                auto sbr = makeBrush(muted, 0.36f);
+            // Thin vertical overlay pill scrollbar on right margin of Recent Connections when > viewport
+            int maxRy = maxRecentsScrollY();
+            if (maxRy > 0) {
+                float trackTop = pxf(float(deviceTop() + 2)) - float(scrollY);
+                float trackH = std::max(pxf(24.0f), std::min(botY - pxf(6.0f) - trackTop, pxf(float(devicesCardHeight() - 4))));
+                float totalH = trackH + float(maxRy);
+                float thumbH = std::max(pxf(26.0f), trackH * (trackH / totalH));
+                float thumbTop = trackTop + (float(recentsScrollY) / float(maxRy)) * (trackH - thumbH);
+                float barW = pxf(4.5f);
+                float barX = pxf(float(width)) - pxf(11.0f);
+                auto sbr = makeBrush(muted, 0.42f);
                 rt->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(thumbL, barY, thumbL + thumbW, barY + barH), barH * 0.5f, barH * 0.5f),
+                    D2D1::RoundedRect(D2D1::RectF(barX, thumbTop, barX + barW, thumbTop + thumbH), barW * 0.5f, barW * 0.5f),
                     sbr.Get());
             }
         }
@@ -902,8 +1115,19 @@ void paint() {
             rt->DrawLine(D2D1::Point2F(0.0f, fy), D2D1::Point2F(pxf(float(width)), fy), dbr.Get(), 1.0f);
         }
 
-        for (int id : {SettingsBackBtn, TabWan, WinMinBtn, WinCloseBtn, FooterVersion, StatusLabel, SettingsBtn})
+        for (int id : {SettingsBackBtn, TabWan, WinMinBtn, WinCloseBtn, FooterVersion, StatusLabel, DisconnectBtn, SettingsBtn})
             drawControl(id);
+
+        // On Windows 10 custom rounded-region windows, draw a crisp 1px antialiased rounded outer border
+        if (win10CustomRounded) {
+            rt->SetTransform(D2D1::Matrix3x2F::Identity());
+            auto borderBr = makeBrush(darkMode ? RGB(54, 66, 102) : RGB(203, 213, 225), 0.95f);
+            float rad = std::max(9.0f, pxf(12.0f));
+            rt->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, float(client.right) - 0.5f, float(client.bottom) - 0.5f), rad, rad),
+                borderBr.Get(), 1.0f);
+        }
+
         if (rt->EndDraw() == D2DERR_RECREATE_TARGET) {
             discardPanelTarget();
             InvalidateRect(window, nullptr, FALSE);

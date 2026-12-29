@@ -12,6 +12,43 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
     if (timer == 17) {
         pollRecentStatuses();
     }
+    if (timer == 18) {
+        const ULONGLONG now = GetTickCount64();
+        bool needMore = false;
+        std::wstring hoveredKey;
+        if (hovered >= FirstPeer) {
+            size_t idx = size_t(hovered - FirstPeer);
+            if (idx < displayRows.size()) hoveredKey = displayRows[idx].key;
+        }
+        if (!hoveredKey.empty()) {
+            float &v = cardHoverAnim[hoveredKey];
+            if (v < 0.995f) {
+                v += (1.0f - v) * 0.28f;
+                if (v >= 0.995f) v = 1.0f;
+                else needMore = true;
+            }
+        }
+        for (auto it = cardHoverAnim.begin(); it != cardHoverAnim.end();) {
+            if (it->first != hoveredKey) {
+                it->second *= 0.72f;
+                if (it->second < 0.01f) {
+                    it = cardHoverAnim.erase(it);
+                    continue;
+                }
+                needMore = true;
+            }
+            ++it;
+        }
+        if (!connectingCardKey.empty()) {
+            if (now < connectingCardUntilMs) {
+                needMore = true;
+            } else {
+                connectingCardKey.clear();
+            }
+        }
+        InvalidateRect(w, nullptr, FALSE);
+        if (!needMore) KillTimer(w, 18);
+    }
     if (timer == 2) {
         tsCopied = false;
         KillTimer(w, 2);
@@ -296,6 +333,13 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
                 model.updateCurrent = res->currentVersion;
                 model.updateAvailable = res->info.version;
                 render();
+                // Automatically install updates while app is already open when no remote session is active
+                static std::string lastAutoAttemptedVer;
+                if (model.activeSessions.empty() && !res->info.version.empty() &&
+                    lastAutoAttemptedVer != res->info.version) {
+                    lastAutoAttemptedVer = res->info.version;
+                    startUpdateInstall();
+                }
             }
         } else {
             dialogs.activeUpdateInfo.reset();

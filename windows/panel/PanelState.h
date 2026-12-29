@@ -25,9 +25,22 @@ extern HWND wanIdEdit;
 extern HWND settingsPinEdit;
 extern HWND settingsAliasEdit;
 extern HWND settingsUrlEdit;
+extern HWND settingsRecDirEdit;
 extern HWND recentSearchEdit;
 extern bool recentSearchOpen;
 extern std::wstring recentSearchQuery;
+struct IdSuggestion {
+    std::wstring key;
+    std::wstring idFormatted;
+    std::wstring name;
+    std::wstring mode;
+    bool favorite = false;
+};
+extern std::vector<IdSuggestion> idSuggestions;
+extern bool win10CustomRounded;
+void rebuildIdSuggestions();
+int suggestExtraH();
+int activeCardExtraH();
 extern bool settingsOpen;
 extern std::string settingsPinModeDraft;
 
@@ -37,10 +50,14 @@ struct AppPrefs {
     bool clipboardSync = true;
     bool audioEnabled = true;
     bool trustedFavorites = false;
-    std::string themeMode = "system";   // "system" | "dark" | "light"
+    std::string themeMode = "light";    // "system" | "dark" | "light"
+    bool themeExplicit = false;
     std::wstring deviceAlias;
+    std::wstring recordingsDir;
 };
 extern AppPrefs prefs;
+std::wstring defaultRecordingsDir();
+void syncRecordingsDirToHost(const std::wstring &dir);
 void loadAppPrefs();
 void saveAppPrefs();
 void invalidateControl(int id);
@@ -104,6 +121,12 @@ void renameRecentConnection(const std::wstring &key, const std::wstring &newName
 RECT peerRemoveRect(size_t index);
 extern tv::FlatMap<std::wstring, ULONGLONG> connectingPeers;
 bool isPeerConnecting(const std::wstring &dns);
+extern tv::FlatMap<std::wstring, float> cardHoverAnim;
+extern std::wstring connectingCardKey;
+extern ULONGLONG connectingCardStartMs;
+extern ULONGLONG connectingCardUntilMs;
+void startCardAnimTimer();
+void triggerCardConnecting(const std::wstring &key);
 struct PeerWakeFeedback {
     std::wstring text;
     bool isError = false;
@@ -120,8 +143,10 @@ inline std::wstring peerFeedbackKey(const Peer &p) {
     return !p.dns.empty() ? p.dns : tv::i18n::toWide(p.id);
 }
 extern int scrollY;
-extern int recentsScrollX;
-int maxRecentsScrollX();
+extern int recentsScrollY;
+int maxRecentsScrollY();
+int recentsTotalHeightDip();
+int desiredRecentsHeightDip();
 extern bool busy, settingsBusy, serviceBusy;
 extern int width, height;
 extern std::optional<QrCode> qr;

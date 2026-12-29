@@ -362,10 +362,18 @@ void Input::receive(std::string_view message) {
         }
     } else if (type == "text") {
         auto text = e.str("text");
+        if (text.empty()) return;
+        // Release modifier keys so a held Ctrl from Ctrl+V never swallows pasted Unicode text
+        handleKey("ControlLeft", false);
+        handleKey("ControlRight", false);
+        handleKey("MetaLeft", false);
+        handleKey("MetaRight", false);
         int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()), nullptr, 0);
+        if (size <= 0) return;
         std::wstring chars(size, L'\0');
         MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), chars.data(), size);
         for (auto c : chars) {
+            if (c == L'\r') continue;
             INPUT pair[2]{};
             for (auto& event : pair) { event.type = INPUT_KEYBOARD; event.ki.wScan = c; event.ki.dwFlags = KEYEVENTF_UNICODE; }
             pair[1].ki.dwFlags |= KEYEVENTF_KEYUP;

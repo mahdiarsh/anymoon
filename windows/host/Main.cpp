@@ -328,6 +328,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     if (arg == L"--uninstall-service") return tv::uninstallService();
     if (arg == L"--start-service") return tv::startService();
     if (arg == L"--request-start-service") return tv::requestStartService();
+    if (arg == L"--relaunch-panel") return tv::relaunchPanelInActiveSession();
     if (arg == L"--host") {
         HANDLE single = CreateMutexW(nullptr, FALSE, L"Global\\AnyMoon.Host");
         if (!single) return 1;
@@ -371,6 +372,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         return 0;
     }
     tv::ensureDefaultLaunchAtLogin();
+    // Prevent Windows RDP (mstsc.exe) from blanking/suspending GUI rendering when minimized
+    {
+        DWORD val = 2;
+        RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Terminal Server Client",
+                        L"RemoteDesktop_SuppressWhenMinimized", REG_DWORD, &val, sizeof(val));
+        RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Wow6432Node\\Microsoft\\Terminal Server Client",
+                        L"RemoteDesktop_SuppressWhenMinimized", REG_DWORD, &val, sizeof(val));
+    }
 
     taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{};

@@ -103,6 +103,16 @@ enum ID {
     SetUrlSaveBtn = 63,
     SearchToggleBtn = 64,
     SetUrlDefaultBtn = 65,
+    DisconnectBtn = 66,
+    ConnDiscBtn0 = 67,
+    ConnDiscBtn1 = 68,
+    ConnDiscBtn2 = 69,
+    ConnDiscBtn3 = 70,
+    SuggestBtn0 = 71,
+    SuggestBtn1 = 72,
+    SuggestBtn2 = 73,
+    SetRecBrowseBtn = 74,
+    SetRecSaveBtn = 75,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
     WanTitle, WanSubtitle, WanIdValue, WanNatBadge, WanConnectLabel,
     PeersTitle, EmptyLabel, FirstPeer
@@ -117,8 +127,8 @@ constexpr int kHeaderH = 48;
 constexpr int kFooterH = 46;
 constexpr int kDefaultW = 520;
 constexpr int kMinH = 400;
-constexpr int kMaxAutoH = 620;
-constexpr int kMaxH = 680;
+constexpr int kMaxAutoH = 660;
+constexpr int kMaxH = 780;
 
 struct ThemeState {
     ComPtr<ID2D1Factory> d2dFactory;

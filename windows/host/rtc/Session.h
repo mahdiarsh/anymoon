@@ -99,6 +99,7 @@ private:
     std::atomic_bool dcOpen_{false};
     std::atomic_bool clipStarted_{false};
     std::atomic_bool clipStop_{false};
+    std::atomic<unsigned long> lastLocalClipSeq_{0};
     std::thread clipThread_;
     std::atomic<uint64_t> connectedAtMs_{0};
     std::atomic<uint64_t> lastKeyframeReqMs_{0};

@@ -249,15 +249,15 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
     } else if (nvencVbr_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, 20u);
-        setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
+        setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 4)));
     } else {
-        setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
+        setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 4)));
     }
     applyBitrate(targetBitrate_);
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
     setU32(codecApi_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
     setU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(hevc ? std::min(7200, fps_ * 240) : fps_ * 4));
-    setU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 50);
+    setU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, software_ ? 20u : 35u);
 
     ComPtr<IMFMediaType> outType;
     if (!requireHr(MFCreateMediaType(&outType), "Create output media type", err) ||
@@ -311,6 +311,9 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     inType->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
     inType->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB);
     inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+    if (software_) {
+        inType->SetUINT32(MF_MT_DEFAULT_STRIDE, w);
+    }
     if (!requireHr(mft_->SetInputType(inStreamId_, inType.Get(), 0), "SetInputType", err)) return false;
 
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
@@ -452,6 +455,10 @@ bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Pack
         } else {
             context_->CopySubresourceRegion(dstTex, 0, 0, 0, 0, texture, 0, nullptr);
         }
+        // Synchronize D3D11 immediate context before handing the NV12 surface to
+        // the Media Foundation hardware encoder queue (prevents alternating green
+        // chroma tile bands caused by reading un-flushed UV rows on Intel/AMD GPUs).
+        context_->Flush();
         if (!requireHr(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), dstTex, 0, FALSE, &buffer),
                        "MFCreateDXGISurfaceBuffer", err))
             return false;

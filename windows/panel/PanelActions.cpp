@@ -492,12 +492,105 @@ void wakePeerAt(size_t i) {
     }).detach();
 }
 
+void syncRecordingsDirToHost(const std::wstring &dir) {
+    if (panel::isIsolated() || dir.empty()) return;
+    std::string dirUtf8 = utf8(dir);
+    std::thread([dirUtf8]() {
+        panel::Internet http(WinHttpOpen(L"AnyMoon", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
+                             WinHttpCloseHandle);
+        if (!http) return;
+        WinHttpSetTimeouts(http.get(), 1500, 1500, 1500, 3000);
+        panel::Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", panel::apiPort(), 0),
+                             WinHttpCloseHandle);
+        if (!conn) return;
+        auto body = tv::MutJsonDoc::object();
+        body.root().set("recordingsDir", dirUtf8);
+        (void)panel::request(conn.get(), L"/api/recordings/config", body.dump());
+    }).detach();
+}
+
+static bool browseForFolder(HWND owner, const std::wstring &initial, std::wstring &outPath) {
+    ComPtr<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) {
+        return false;
+    }
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dlg->SetTitle(L"Choose AnyMoon Recordings Folder");
+    if (!initial.empty()) {
+        ComPtr<IShellItem> initItem;
+        if (SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(), nullptr, IID_PPV_ARGS(&initItem))) && initItem) {
+            dlg->SetFolder(initItem.Get());
+        }
+    }
+    if (FAILED(dlg->Show(owner))) return false;
+    ComPtr<IShellItem> item;
+    if (FAILED(dlg->GetResult(&item)) || !item) return false;
+    PWSTR raw = nullptr;
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) || !raw) return false;
+    outPath = raw;
+    CoTaskMemFree(raw);
+    return !outPath.empty();
+}
+
+void rebuildIdSuggestions() {
+    idSuggestions.clear();
+    if (!wanIdEdit || !IsWindow(wanIdEdit)) return;
+    wchar_t buf[64]{};
+    GetWindowTextW(wanIdEdit, buf, ARRAYSIZE(buf));
+    std::wstring raw(buf);
+    while (!raw.empty() && (raw.front() == L' ' || raw.front() == L'\t')) raw.erase(raw.begin());
+    while (!raw.empty() && (raw.back() == L' ' || raw.back() == L'\t')) raw.pop_back();
+    if (raw.empty()) return;
+    std::wstring digits;
+    for (wchar_t ch : raw) {
+        if (ch >= 0x06F0 && ch <= 0x06F9) ch = wchar_t(L'0' + (ch - 0x06F0));
+        else if (ch >= 0x0660 && ch <= 0x0669) ch = wchar_t(L'0' + (ch - 0x0660));
+        if (ch >= L'0' && ch <= L'9') digits.push_back(ch);
+    }
+    if (digits.size() >= 9) return;
+    std::wstring queryLower = toLowerCopy(raw);
+    auto pushMatch = [&](const RecentEntry& r) {
+        if (idSuggestions.size() >= 3) return;
+        std::wstring rd;
+        for (wchar_t ch : r.key) {
+            if (ch >= L'0' && ch <= L'9') rd.push_back(ch);
+        }
+        if (rd.size() != 9) return;
+        std::wstring fmt = rd.substr(0, 3) + L"-" + rd.substr(3, 3) + L"-" + rd.substr(6, 3);
+        for (const auto& existing : idSuggestions) {
+            if (existing.idFormatted == fmt) return;
+        }
+        std::wstring customName = (!r.name.empty() && r.name != fmt && r.name != rd) ? r.name : L"";
+        idSuggestions.push_back({r.key, fmt, customName, r.mode.empty() ? L"WAN" : r.mode, isKeyFavorite(r.key)});
+    };
+    // Priority 1: ID prefix matches
+    if (!digits.empty()) {
+        for (const auto& r : recents) {
+            std::wstring rd;
+            for (wchar_t ch : r.key) if (ch >= L'0' && ch <= L'9') rd.push_back(ch);
+            if (rd.size() == 9 && rd.rfind(digits, 0) == 0) pushMatch(r);
+        }
+    }
+    // Priority 2: ID substring matches or saved display-name matches
+    for (const auto& r : recents) {
+        std::wstring rd;
+        for (wchar_t ch : r.key) if (ch >= L'0' && ch <= L'9') rd.push_back(ch);
+        if (rd.size() != 9) continue;
+        bool idHit = !digits.empty() && rd.find(digits) != std::wstring::npos;
+        bool nameHit = toLowerCopy(r.name).find(queryLower) != std::wstring::npos;
+        if (idHit || nameHit) pushMatch(r);
+    }
+}
+
 void activate(int id) {
     if (!id || !controls[id].visible || !controls[id].enabled) return;
     if (id >= FirstPeer) {
         size_t rowIdx = size_t(id - FirstPeer);
         if (rowIdx >= displayRows.size()) return;
         const auto &row = displayRows[rowIdx];
+        triggerCardConnecting(row.key);
         if (!row.isPeer) {
             if (row.key.rfind(L"id:", 0) == 0) {
                 connectToWanId(row.key.substr(3));
@@ -664,6 +757,10 @@ void activate(int id) {
                                    _wcsicmp(model.wanRendezvousUrl.c_str(), defUrl.c_str()) == 0;
                 SetWindowTextW(settingsUrlEdit, isDef ? L"" : model.wanRendezvousUrl.c_str());
             }
+            if (settingsRecDirEdit && IsWindow(settingsRecDirEdit)) {
+                if (prefs.recordingsDir.empty()) prefs.recordingsDir = defaultRecordingsDir();
+                SetWindowTextW(settingsRecDirEdit, prefs.recordingsDir.c_str());
+            }
         }
         render(true);
         return;
@@ -672,6 +769,71 @@ void activate(int id) {
         settingsOpen = false;
         scrollY = 0;
         render(true);
+        return;
+    }
+    case ConnDiscBtn0:
+    case ConnDiscBtn1:
+    case ConnDiscBtn2:
+    case ConnDiscBtn3: {
+        size_t idx = size_t(id - ConnDiscBtn0);
+        if (idx >= model.activeSessions.size()) return;
+        std::string sid = model.activeSessions[idx].id;
+        HWND owner = window;
+        std::thread([owner, sid]() {
+            panel::Internet http(WinHttpOpen(L"AnyMoon", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
+                                 WinHttpCloseHandle);
+            if (http) {
+                WinHttpSetTimeouts(http.get(), 2000, 2000, 2000, 4000);
+                panel::Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", panel::apiPort(), 0),
+                                     WinHttpCloseHandle);
+                if (conn) {
+                    auto body = tv::MutJsonDoc::object();
+                    body.root().set("id", sid);
+                    (void)panel::request(conn.get(), L"/api/sessions/disconnect", body.dump());
+                }
+            }
+            auto result = std::make_unique<Snapshot>(panel::fetch(std::nullopt));
+            if (PostMessageW(owner, fetched, 0, reinterpret_cast<LPARAM>(result.get()))) {
+                result.release();
+            }
+        }).detach();
+        return;
+    }
+    case SuggestBtn0:
+    case SuggestBtn1:
+    case SuggestBtn2: {
+        size_t idx = size_t(id - SuggestBtn0);
+        if (idx >= idSuggestions.size()) return;
+        std::wstring chosen = idSuggestions[idx].idFormatted;
+        idSuggestions.clear();
+        if (wanIdEdit && IsWindow(wanIdEdit)) {
+            SetWindowTextW(wanIdEdit, chosen.c_str());
+            SendMessageW(wanIdEdit, EM_SETSEL, chosen.size(), chosen.size());
+            SetFocus(wanIdEdit);
+        }
+        fitWindowHeight();
+        layout();
+        render(false);
+        return;
+    }
+    case DisconnectBtn: {
+        HWND owner = window;
+        std::thread([owner]() {
+            panel::Internet http(WinHttpOpen(L"AnyMoon", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
+                                 WinHttpCloseHandle);
+            if (http) {
+                WinHttpSetTimeouts(http.get(), 2000, 2000, 2000, 4000);
+                panel::Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", panel::apiPort(), 0),
+                                     WinHttpCloseHandle);
+                if (conn) {
+                    (void)panel::request(conn.get(), L"/api/sessions/disconnect-all", "{}");
+                }
+            }
+            auto result = std::make_unique<Snapshot>(panel::fetch(std::nullopt));
+            if (PostMessageW(owner, fetched, 0, reinterpret_cast<LPARAM>(result.get()))) {
+                result.release();
+            }
+        }).detach();
         return;
     }
     case SetQualityAutoBtn:
@@ -719,6 +881,7 @@ void activate(int id) {
     case SetThemeDarkBtn:
     case SetThemeLightBtn: {
         prefs.themeMode = (id == SetThemeDarkBtn) ? "dark" : (id == SetThemeLightBtn) ? "light" : "system";
+        prefs.themeExplicit = true;
         saveAppPrefs();
         discardPanelTarget();
         colors();
@@ -736,8 +899,22 @@ void activate(int id) {
                 GetWindowTextW(settingsAliasEdit, val.data(), len + 1);
                 val.resize(wcslen(val.c_str()));
             }
+            while (!val.empty() && (val.front() == L' ' || val.front() == L'\t')) val.erase(val.begin());
+            while (!val.empty() && (val.back() == L' ' || val.back() == L'\t')) val.pop_back();
+            bool usedDefault = false;
+            if (val.empty()) {
+                wchar_t uBuf[128]{};
+                DWORD uLen = ARRAYSIZE(uBuf);
+                if (GetUserNameW(uBuf, &uLen) && uBuf[0]) val = uBuf;
+                usedDefault = true;
+                SetWindowTextW(settingsAliasEdit, val.c_str());
+            }
             prefs.deviceAlias = val;
             saveAppPrefs();
+            std::wstring msg = usedDefault
+                ? (L"Display name reset to Windows username: \"" + val + L"\".\nRemote PCs will see this name when you connect.")
+                : (L"Display name saved as \"" + val + L"\".\nRemote PCs will see this name when you connect.");
+            showModernAlert(window, L"Display Name Saved", msg, false);
         }
         return;
     }
@@ -745,7 +922,7 @@ void activate(int id) {
         recents.clear();
         favoriteKeys.clear();
         recentOnlineState.clear();
-        recentsScrollX = 0;
+        recentsScrollY = 0;
         saveRecents();
         rebuildDisplayRows();
         render(true);
@@ -890,6 +1067,47 @@ void activate(int id) {
         }
         return;
     }
+    case SetRecBrowseBtn: {
+        std::wstring chosen;
+        std::wstring startDir = prefs.recordingsDir.empty() ? defaultRecordingsDir() : prefs.recordingsDir;
+        tv::fs::createDirectories(startDir);
+        if (browseForFolder(window, startDir, chosen)) {
+            prefs.recordingsDir = chosen;
+            saveAppPrefs();
+            tv::fs::createDirectories(chosen);
+            syncRecordingsDirToHost(chosen);
+            if (settingsRecDirEdit && IsWindow(settingsRecDirEdit)) {
+                SetWindowTextW(settingsRecDirEdit, chosen.c_str());
+            }
+            showModernAlert(window, L"Recordings Folder Saved",
+                            L"Recordings and screenshots will be saved to:\n" + chosen, false);
+        }
+        return;
+    }
+    case SetRecSaveBtn: {
+        std::wstring dirVal;
+        if (settingsRecDirEdit && IsWindow(settingsRecDirEdit)) {
+            int len = GetWindowTextLengthW(settingsRecDirEdit);
+            if (len > 0) {
+                dirVal.resize(size_t(len) + 1, L'\0');
+                GetWindowTextW(settingsRecDirEdit, dirVal.data(), len + 1);
+                dirVal.resize(wcslen(dirVal.c_str()));
+            }
+        }
+        while (!dirVal.empty() && (dirVal.front() == L' ' || dirVal.front() == L'\t')) dirVal.erase(dirVal.begin());
+        while (!dirVal.empty() && (dirVal.back() == L' ' || dirVal.back() == L'\t')) dirVal.pop_back();
+        if (dirVal.empty()) dirVal = defaultRecordingsDir();
+        prefs.recordingsDir = dirVal;
+        saveAppPrefs();
+        tv::fs::createDirectories(dirVal);
+        syncRecordingsDirToHost(dirVal);
+        if (settingsRecDirEdit && IsWindow(settingsRecDirEdit)) {
+            SetWindowTextW(settingsRecDirEdit, dirVal.c_str());
+        }
+        showModernAlert(window, L"Recordings Folder Saved",
+                        L"Recordings and screenshots will be saved to:\n" + dirVal, false);
+        return;
+    }
     case WanServerBtn: {
         settingsOpen = true;
         settingsPinModeDraft = model.wanPinMode.empty() ? "keep" : model.wanPinMode;
@@ -905,10 +1123,19 @@ void activate(int id) {
                                _wcsicmp(model.wanRendezvousUrl.c_str(), defUrl.c_str()) == 0;
             SetWindowTextW(settingsUrlEdit, isDef ? L"" : model.wanRendezvousUrl.c_str());
         }
+        if (settingsRecDirEdit && IsWindow(settingsRecDirEdit)) {
+            if (prefs.recordingsDir.empty()) prefs.recordingsDir = defaultRecordingsDir();
+            SetWindowTextW(settingsRecDirEdit, prefs.recordingsDir.c_str());
+        }
         render(true);
         return;
     }
     case WanConnectBtn: {
+        if (!idSuggestions.empty()) {
+            idSuggestions.clear();
+            fitWindowHeight();
+            layout();
+        }
         if (wanIdEdit && IsWindow(wanIdEdit)) {
             int len = GetWindowTextLengthW(wanIdEdit);
             std::wstring val(size_t(std::max(0, len)) + 1, L'\0');

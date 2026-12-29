@@ -149,7 +149,7 @@ final class CustomDrawView: NSView {
             arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - clamped * 360, clockwise: true)
             arc.lineWidth = 2
             arc.lineCapStyle = .round
-            NSColor.controlAccentColor.setStroke()
+            NSColor(srgbRed: 3.0 / 255.0, green: 130.0 / 255.0, blue: 124.0 / 255.0, alpha: 1.0).setStroke()
             arc.stroke()
         }
     }
@@ -168,7 +168,7 @@ struct IconBadge {
 
         var tint: NSColor {
             switch self {
-            case .accent: .controlAccentColor
+            case .accent: NSColor(srgbRed: 3.0 / 255.0, green: 130.0 / 255.0, blue: 124.0 / 255.0, alpha: 1.0)
             case .muted: .secondaryLabelColor
             case .warning, .warningStrong: .systemOrange
             case .success: .systemGreen
@@ -631,7 +631,8 @@ final class ModernButton: HubActionControl {
                 layer.shadowOpacity = 0
                 alphaValue = 1.0
             } else if tinted {
-                let tint = variant == .success ? HubTheme.successGreen : NSColor.controlAccentColor
+                let brandTeal = NSColor(srgbRed: 3.0 / 255.0, green: 130.0 / 255.0, blue: 124.0 / 255.0, alpha: 1.0)
+                let tint = variant == .success ? HubTheme.successGreen : brandTeal
                 let topAlpha: CGFloat = pressed ? 0.85 : (hovering ? 0.96 : 1.0)
                 let botAlpha: CGFloat = pressed ? 0.78 : (hovering ? 0.86 : 0.90)
                 gradientLayer.isHidden = false

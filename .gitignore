@@ -16,3 +16,6 @@ moonrtc/.deps/
 node_modules/
 rendezvous-server/node_modules/
 rendezvous-server/updates/latest.json
+rendezvous-server/updates/*.exe
+rendezvous-server/updates/*.zip
+Screenshot*.png

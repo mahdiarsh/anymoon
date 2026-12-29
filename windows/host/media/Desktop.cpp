@@ -429,6 +429,17 @@ bool Desktop::init(const Display& display, std::string* err, int targetWidth, in
         }
         return setHrError(devHr, "Create capture device", err);
     }
+    // Inside an RDP session (Microsoft Remote Display Adapter), DXGI Desktop Duplication fails
+    // or blacks out when the RDP window is minimized/resized. Use clean software GDI capture.
+    if (monitorCapture_ && GetSystemMetrics(SM_REMOTESESSION) != 0) {
+        return initSoftwareGdiFallback(err);
+    }
+    // Legacy Direct3D 10.0 / 10.1 GPUs (e.g. NVIDIA GeForce 210 / WDDM 1.2 drivers) have buggy
+    // DXGI_FORMAT_NV12 VideoProcessorBlt & staging Map() causing horizontal green stripes on
+    // multi-monitor setups, and have no hardware H.264 encoder anyway. Use clean CPU GDI->NV12.
+    if (monitorCapture_ && device_->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) {
+        return initSoftwareGdiFallback(err);
+    }
     ComPtr<ID3D10Multithread> protection;
     if (!setHrError(context_.As(&protection), "D3D multithread protection", err)) return false;
     protection->SetMultithreadProtected(TRUE);
@@ -462,9 +473,12 @@ bool Desktop::init(const Display& display, std::string* err, int targetWidth, in
         }
         return setHrError(texHr, "Create NV12 surface", err);
     }
-    if (!initNv12Shader()) {
-        std::string vpErr;
-        if (!initVideoProcessorFallback(w, h, &vpErr)) {
+    // Prefer D3D11 VideoProcessorBlt (driver-validated hardware BGRA->NV12 conversion).
+    // Rendering directly to an NV12 R8G8_UNORM RTV via pixel shader causes horizontal green
+    // chroma stripes (U=0,V=0) on certain Intel/AMD/VM GPU drivers.
+    std::string vpErr;
+    if (!initVideoProcessorFallback(w, h, &vpErr)) {
+        if (!initNv12Shader()) {
             if (shouldUseSoftwareGdiFallback(!monitorCapture_, false, true, false)) {
                 return initSoftwareGdiFallback(err);
             }

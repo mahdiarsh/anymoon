@@ -416,28 +416,35 @@ bool Desktop::convertWithShader(ID3D11Texture2D* texture, std::string* err) {
 }
 
 bool Desktop::convert(ID3D11Texture2D* texture, std::string* err) {
+    if (processor_ && output_ && processorContext_ && video_ && formats_) {
+        D3D11_TEXTURE2D_DESC srcDesc{};
+        texture->GetDesc(&srcDesc);
+        const DXGI_FORMAT viewFormat = resolveSrvFormat(srcDesc.Format);
+        if (resolveColorMode(viewFormat, hdr_) != 0 || srcDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+            ID3D11Texture2D* mapped = tonemapToBgra(texture, srcDesc);
+            if (!mapped) {
+                if (err) *err = "Tone-map HDR desktop texture failed";
+                return false;
+            }
+            texture = mapped;
+        }
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC view{};
+        view.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11VideoProcessorInputView> input;
+        if (!setHrError(video_->CreateVideoProcessorInputView(texture, formats_.Get(), &view, &input), "Desktop input view", err))
+            return false;
+        D3D11_VIDEO_PROCESSOR_STREAM stream{};
+        stream.Enable = TRUE;
+        stream.pInputSurface = input.Get();
+        if (!setHrError(processorContext_->VideoProcessorBlt(processor_.Get(), output_.Get(), 0, 1, &stream), "Convert desktop to NV12", err))
+            return false;
+        context_->Flush();
+        return true;
+    }
     if (yRtv_ && uvRtv_ && fullscreenVs_ && yPs_ && uvPs_ && colorParamsCb_) {
         return convertWithShader(texture, err);
     }
-    D3D11_TEXTURE2D_DESC srcDesc{};
-    texture->GetDesc(&srcDesc);
-    const DXGI_FORMAT viewFormat = resolveSrvFormat(srcDesc.Format);
-    if (resolveColorMode(viewFormat, hdr_) != 0 || srcDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
-        ID3D11Texture2D* mapped = tonemapToBgra(texture, srcDesc);
-        if (!mapped) {
-            if (err) *err = "Tone-map HDR desktop texture failed";
-            return false;
-        }
-        texture = mapped;
-    }
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC view{};
-    view.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-    ComPtr<ID3D11VideoProcessorInputView> input;
-    if (!setHrError(video_->CreateVideoProcessorInputView(texture, formats_.Get(), &view, &input), "Desktop input view", err))
-        return false;
-    D3D11_VIDEO_PROCESSOR_STREAM stream{};
-    stream.Enable = TRUE;
-    stream.pInputSurface = input.Get();
-    return setHrError(processorContext_->VideoProcessorBlt(processor_.Get(), output_.Get(), 0, 1, &stream), "Convert desktop to NV12", err);
+    if (err) *err = "No NV12 color converter available";
+    return false;
 }
 } // namespace tv

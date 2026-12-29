@@ -150,39 +150,9 @@ std::wstring peerRelaySubtitle(const Peer &peer, std::string &relayTagOut) {
     return sub;
 }
 
-RECT peerRemoveRect(size_t index) {
-    if (index >= displayRows.size() || displayRows[index].isPeer || FirstPeer + index >= controls.size())
-        return {};
-    const auto &c = controls[FirstPeer + index];
-    if (!c.visible)
-        return {};
-    const int bw = c.rect.right - c.rect.left;
-    const int bh = c.rect.bottom - c.rect.top;
-    if (bw <= 0 || bh <= 0)
-        return {};
-    float sz = pxf(18.0f);
-    float right = float(bw) - pxf(6.0f);
-    float left = right - sz;
-    float top = pxf(6.0f);
-    RECT rc{
-        c.rect.left + int(std::floor(left)),
-        c.rect.top + int(std::floor(top)),
-        c.rect.left + int(std::ceil(right)),
-        c.rect.top + int(std::ceil(top + sz)),
-    };
-    RECT client{};
-    if (window && GetClientRect(window, &client)) {
-        RECT middle{0, px(kHeaderH), client.right, px(height - kFooterH)};
-        RECT clipped{};
-        if (!IntersectRect(&clipped, &rc, &middle))
-            return {};
-        RECT horiz{px(18), 0, px(width - 18), client.bottom};
-        RECT clipped2{};
-        if (!IntersectRect(&clipped2, &clipped, &horiz))
-            return {};
-        return clipped2;
-    }
-    return rc;
+RECT peerRemoveRect(size_t) {
+    // Delete action lives cleanly in the ⋮ context menu to keep cards uncluttered
+    return {};
 }
 
 RECT peerStarRect(size_t index) {
@@ -195,18 +165,18 @@ RECT peerStarRect(size_t index) {
     const int bh = c.rect.bottom - c.rect.top;
     if (bw <= 0 || bh <= 0)
         return {};
-    // Bottom-right corner: [Connect] [Star] [⋮ Menu]
+    // Top-right corner: [★ Star] [⋮ Menu]
     float menuW = pxf(20.0f);
-    float starW = pxf(24.0f);
-    float starH = pxf(25.0f);
-    float starRight = float(bw) - pxf(8.0f) - menuW - pxf(3.0f);
+    float starW = pxf(22.0f);
+    float btnH = pxf(22.0f);
+    float starRight = float(bw) - pxf(6.0f) - menuW - pxf(2.0f);
     float starLeft = starRight - starW;
-    float starTop = float(bh) - pxf(10.0f) - starH;
+    float starTop = pxf(7.0f);
     RECT rc{
         c.rect.left + int(std::floor(starLeft)),
         c.rect.top + int(std::floor(starTop)),
         c.rect.left + int(std::ceil(starRight)),
-        c.rect.top + int(std::ceil(starTop + starH)),
+        c.rect.top + int(std::ceil(starTop + btnH)),
     };
     RECT client{};
     if (window && GetClientRect(window, &client)) {
@@ -318,10 +288,10 @@ RECT peerMenuRect(size_t index) {
     if (bw <= 0 || bh <= 0)
         return {};
     float menuW = pxf(20.0f);
-    float menuH = pxf(25.0f);
-    float menuRight = float(bw) - pxf(8.0f);
+    float menuH = pxf(22.0f);
+    float menuRight = float(bw) - pxf(6.0f);
     float menuLeft = menuRight - menuW;
-    float menuTop = float(bh) - pxf(10.0f) - menuH;
+    float menuTop = pxf(7.0f);
     RECT rc{
         c.rect.left + int(std::floor(menuLeft)),
         c.rect.top + int(std::floor(menuTop)),

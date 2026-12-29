@@ -352,32 +352,44 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
             return res;
         }
         if (onStage) onStage(ApplyStage::Installing);
-        const std::wstring setupParams = relaunchPanel ? L"/VERYSILENT --open-panel" : L"/VERYSILENT";
-        std::wstring setupCmd = L"\"" + downloadPath + L"\" " + setupParams;
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        PROCESS_INFORMATION pi{};
-        HANDLE childProc = nullptr;
-        if (CreateProcessW(downloadPath.c_str(), setupCmd.data(), nullptr, nullptr, FALSE,
-                           DETACHED_PROCESS | CREATE_NO_WINDOW, nullptr, updateDir.c_str(), &si, &pi)) {
-            CloseHandle(pi.hThread);
-            childProc = pi.hProcess;
-        } else {
-            SHELLEXECUTEINFOW sei{sizeof sei};
-            sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-            sei.lpVerb = L"open";
-            sei.lpFile = downloadPath.c_str();
-            sei.lpParameters = setupParams.c_str();
-            sei.lpDirectory = updateDir.c_str();
-            sei.nShow = SW_SHOWNORMAL;
-            if (!ShellExecuteExW(&sei)) {
-                res.error = GetLastError() == ERROR_CANCELLED ? "Update cancelled." : "Failed to launch installer";
+        const std::wstring setupParams = relaunchPanel
+            ? L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- --open-panel"
+            : L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-";
+        SHELLEXECUTEINFOW sei{sizeof sei};
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = L"open";
+        sei.lpFile = downloadPath.c_str();
+        sei.lpParameters = setupParams.c_str();
+        sei.lpDirectory = updateDir.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        if (!ShellExecuteExW(&sei)) {
+            res.error = GetLastError() == ERROR_CANCELLED ? "Update cancelled." : "Failed to launch installer";
+            return res;
+        }
+        HANDLE childProc = sei.hProcess;
+        if (childProc) {
+            // Confirm installer did not immediately abort before releasing our own exe lock
+            if (WaitForSingleObject(childProc, 800) == WAIT_OBJECT_0) {
+                DWORD exitCode = 1;
+                GetExitCodeProcess(childProc, &exitCode);
+                CloseHandle(childProc);
+                if (exitCode != 0) {
+                    res.error = "Update installer failed (exit code " + std::to_string(exitCode) + ")";
+                    return res;
+                }
+                res.ok = true;
                 return res;
             }
-            childProc = sei.hProcess;
+            CloseHandle(childProc);
         }
-        if (!waitForInstallerProcess(childProc, res.error)) {
-            return res;
+        // Give any polling Panel UI a moment to observe the Installing stage cleanly before closing
+        Sleep(450);
+        // Gracefully close running AnyMoon windows so Inno Setup replaces AnyMoon.exe without any file lock
+        if (HWND panelWnd = FindWindowW(L"AnyMoon.NativePanel", nullptr)) {
+            PostMessageW(panelWnd, WM_CLOSE, 0, 0);
+        }
+        if (HWND hostWnd = FindWindowW(L"AnyMoonHost", nullptr)) {
+            PostMessageW(hostWnd, WM_CLOSE, 0, 0);
         }
         res.ok = true;
         return res;
